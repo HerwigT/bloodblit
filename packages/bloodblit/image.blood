@@ -41,7 +41,7 @@ pub fn Image.from_rgba(width: u32, height: u32, move pixels: Vec<u8>) -> Image f
 
 /// Decodes PNG, JPEG, GIF, WebP, BMP, QOI, PPM, TGA, or TIFF bytes using Blood's pure `image` package.
 pub fn Image.decode(bytes: [u8]) -> Image fails { ImageError } {
-    Image.decode_with_limit(bytes, image.DEFAULT_MAX_PIXELS)
+    Image.decode_with_limit(bytes, image.DEFAULT_MAX_PIXELS)?
 }
 
 /// Decodes encoded image bytes with an explicit maximum pixel budget.
@@ -50,9 +50,9 @@ pub fn Image.decode_with_limit(bytes: [u8], max_pixels: u64) -> Image fails { Im
     let decoded = try {
         image.decode(bytes, caps)?
     } catch {
-        .Unsupported => fail ImageError.UnsupportedFormat
-        .PixelLimit { .. } => fail ImageError.PixelLimitExceeded
-        .Malformed => fail ImageError.DecodeFailed
+        image.Error.Unsupported => fail ImageError.UnsupportedFormat
+        image.Error.PixelLimit { .. } => fail ImageError.PixelLimitExceeded
+        image.Error.Malformed => fail ImageError.DecodeFailed
     }
     Image { width: decoded.w, height: decoded.h, pixels: move decoded.pixels }
 }
@@ -63,9 +63,9 @@ pub fn Image.to_png_bytes(img: Image) -> Vec<u8> fails { ImageError } {
     try {
         image.png_encode(src)?
     } catch {
-        .Unsupported => fail ImageError.UnsupportedFormat
-        .PixelLimit { .. } => fail ImageError.PixelLimitExceeded
-        .Malformed => fail ImageError.DecodeFailed
+        image.Error.Unsupported => fail ImageError.UnsupportedFormat
+        image.Error.PixelLimit { .. } => fail ImageError.PixelLimitExceeded
+        image.Error.Malformed => fail ImageError.DecodeFailed
     }
 }
 

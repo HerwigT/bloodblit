@@ -34,51 +34,51 @@ pub fn Context.new(width: u32, height: u32) -> Context {
     }
 }
 
-pub fn Context.play_sound(mut self: Context, sound_id: u32) {
-    self.audio.play(sound_id, 1.0, 1.0)
+pub fn Context.play_sound(mut ctx: Context, sound_id: u32) {
+    ctx.audio.play(sound_id, 1.0, 1.0)
 }
 
-pub fn Context.play_sound_ex(mut self: Context, sound_id: u32, volume: f32, pitch: f32) {
-    self.audio.play(sound_id, volume, pitch)
+pub fn Context.play_sound_ex(mut ctx: Context, sound_id: u32, volume: f32, pitch: f32) {
+    ctx.audio.play(sound_id, volume, pitch)
 }
 
-pub fn Context.play_loop(mut self: Context, sound_id: u32, volume: f32, pitch: f32) {
-    self.audio.play_loop(sound_id, volume, pitch)
+pub fn Context.play_loop(mut ctx: Context, sound_id: u32, volume: f32, pitch: f32) {
+    ctx.audio.play_loop(sound_id, volume, pitch)
 }
 
-pub fn Context.stop_all_sounds(mut self: Context) {
-    self.audio.stop_all()
+pub fn Context.stop_all_sounds(mut ctx: Context) {
+    ctx.audio.stop_all()
 }
 
 /// Stages bytes to be persisted by the host (e.g. browser `localStorage`).
-pub fn Context.save_bytes(mut self: Context, data: [u8]) {
-    self.save_data.clear()
-    self.save_data.push_bytes(data)
-    self.save_dirty = true
+pub fn Context.save_bytes(mut ctx: Context, data: [u8]) {
+    ctx.save_data.clear()
+    ctx.save_data.push_bytes(data)
+    ctx.save_dirty = true
 }
 
 /// Returns bytes loaded by the host at startup (empty if none).
-pub fn Context.loaded_bytes(self: Context) -> [u8] {
-    self.loaded_data.view_of()
+pub fn Context.loaded_bytes(ctx: Context) -> [u8] {
+    ctx.loaded_data.view_of()
 }
 
 /// Called by the host to supply initial persisted save bytes.
-pub fn Context.set_loaded_bytes(mut self: Context, data: [u8]) {
-    self.loaded_data.clear()
-    self.loaded_data.push_bytes(data)
+pub fn Context.set_loaded_bytes(mut ctx: Context, data: [u8]) {
+    ctx.loaded_data.clear()
+    ctx.loaded_data.push_bytes(data)
 }
 
-pub fn Context.has_pending_save(self: Context) -> bool {
-    self.save_dirty
+pub fn Context.has_pending_save(ctx: Context) -> bool {
+    ctx.save_dirty
 }
 
 /// Copies pending save bytes into `out` and clears the dirty flag. Returns bytes written.
-pub fn Context.take_save_into(mut self: Context, mut out: [u8]) -> u32 {
-    if !self.save_dirty { return 0u32 }
-    self.save_dirty = false
-    let n = if self.save_data.len() < out.len() { self.save_data.len() } else { out.len() }
+pub fn Context.take_save_into(mut ctx: Context, mut out: [u8]) -> u32 {
+    if !ctx.save_dirty { return 0u32 }
+    ctx.save_dirty = false
+    let n = if ctx.save_data.len() < out.len() { ctx.save_data.len() } else { out.len() }
     for i in 0u64..n {
-        out[i] = self.save_data[i]
+        out[i] = ctx.save_data[i]
     }
     n.to_u32()
 }

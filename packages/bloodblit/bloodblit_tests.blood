@@ -144,7 +144,7 @@ test "Input keys, mouse_moved, blur clear, text queue, and gamepad edges" {
 
 test "FixedStep accumulator and deterministic Rng" {
     let fs = bloodblit.FixedStep.new(60.0)
-    assert fs.push(0.05) == 3u32
+    assert fs.push(0.051) == 3u32
     assert fs.push(0.005) == 0u32
     assert fs.alpha() > 0.0
 
@@ -165,7 +165,7 @@ test "Image.from_rgba fails cleanly, ASCII art, and pure-Blood PPM decode" {
         let _ = bloodblit.Image.from_rgba(2u32, 2u32, move bad)?
         false
     } catch {
-        .BufferLengthMismatch => true
+        bloodblit.ImageError.BufferLengthMismatch => true
         _ => false
     }
     assert res

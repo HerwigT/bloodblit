@@ -69,32 +69,32 @@ pub fn SpriteAnim.new(start_frame: u32, frame_count: u32, fps: f32, looping: boo
     }
 }
 
-pub fn SpriteAnim.reset(mut self: SpriteAnim) {
-    self.elapsed = 0.0
-    self.finished = false
+pub fn SpriteAnim.reset(mut anim: SpriteAnim) {
+    anim.elapsed = 0.0
+    anim.finished = false
 }
 
-pub fn SpriteAnim.update(mut self: SpriteAnim, dt: f32) {
-    if self.finished || dt <= 0.0 || self.frame_count <= 1u32 { return }
-    let duration = self.frame_count.to_f32() / self.fps
-    self.elapsed = self.elapsed + dt
-    if self.looping {
-        while self.elapsed >= duration {
-            self.elapsed = self.elapsed - duration
+pub fn SpriteAnim.update(mut anim: SpriteAnim, dt: f32) {
+    if anim.finished || dt <= 0.0 || anim.frame_count <= 1u32 { return }
+    let duration = anim.frame_count.to_f32() / anim.fps
+    anim.elapsed = anim.elapsed + dt
+    if anim.looping {
+        while anim.elapsed >= duration {
+            anim.elapsed = anim.elapsed - duration
         }
-    } else if self.elapsed >= duration {
-        self.elapsed = duration
-        self.finished = true
+    } else if anim.elapsed >= duration {
+        anim.elapsed = duration
+        anim.finished = true
     }
 }
 
-pub fn SpriteAnim.current_frame(self: SpriteAnim) -> u32 {
-    if self.frame_count <= 1u32 {
-        return self.start_frame
+pub fn SpriteAnim.current_frame(anim: SpriteAnim) -> u32 {
+    if anim.frame_count <= 1u32 {
+        return anim.start_frame
     }
-    let idx = (self.elapsed * self.fps).to_u32()
-    let clamped = if idx >= self.frame_count { self.frame_count - 1u32 } else { idx }
-    self.start_frame + clamped
+    let idx = (anim.elapsed * anim.fps).to_u32()
+    let clamped = if idx >= anim.frame_count { anim.frame_count - 1u32 } else { idx }
+    anim.start_frame + clamped
 }
 
 /// Dense integer tilemap where `-1` denotes an empty cell and `>= 0` indexes a `SpriteSheet`.

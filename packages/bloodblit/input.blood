@@ -474,133 +474,133 @@ pub fn Input.new() -> Input {
 
 /// Advances previous-frame snapshots and clears per-frame deltas and text input queue.
 /// Call once after each game tick before polling host events for the next frame.
-pub fn Input.begin_frame(mut self: Input) {
-    self.keys_prev = self.keys_curr
-    self.mouse_prev = self.mouse_curr
-    self.gp_prev = self.gp_curr
-    self.prev_pos = self.pos
-    self.moved_this_frame = false
-    self.wheel = 0.0
-    self.char_len = 0u32
+pub fn Input.begin_frame(mut inp: Input) {
+    inp.keys_prev = inp.keys_curr
+    inp.mouse_prev = inp.mouse_curr
+    inp.gp_prev = inp.gp_curr
+    inp.prev_pos = inp.pos
+    inp.moved_this_frame = false
+    inp.wheel = 0.0
+    inp.char_len = 0u32
 }
 
 /// Clears all currently held keys, mouse buttons, and gamepad state (call on window/tab blur).
-pub fn Input.clear_held(mut self: Input) {
+pub fn Input.clear_held(mut inp: Input) {
     for i in 0u64..128u64 {
-        self.keys_curr[i] = false
+        inp.keys_curr[i] = false
     }
     for i in 0u64..3u64 {
-        self.mouse_curr[i] = false
+        inp.mouse_curr[i] = false
     }
-    self.gp_curr = 0u32
-    self.gp_axes = [0.0; 4]
+    inp.gp_curr = 0u32
+    inp.gp_axes = [0.0; 4]
 }
 
-pub fn Input.set_key(mut self: Input, key: Key, down: bool) {
+pub fn Input.set_key(mut inp: Input, key: Key, down: bool) {
     let ix = key.to_index()
     if ix < 127u64 {
-        self.keys_curr[ix] = down
+        inp.keys_curr[ix] = down
     }
 }
 
-pub fn Input.set_mouse_button(mut self: Input, button: MouseButton, down: bool) {
-    self.mouse_curr[button.to_index()] = down
+pub fn Input.set_mouse_button(mut inp: Input, button: MouseButton, down: bool) {
+    inp.mouse_curr[button.to_index()] = down
 }
 
-pub fn Input.set_mouse_pos(mut self: Input, pos: Vec2) {
-    if !self.has_mouse {
-        self.prev_pos = pos
-        self.has_mouse = true
+pub fn Input.set_mouse_pos(mut inp: Input, pos: Vec2) {
+    if !inp.has_mouse {
+        inp.prev_pos = pos
+        inp.has_mouse = true
     }
-    self.pos = pos
-    self.moved_this_frame = true
+    inp.pos = pos
+    inp.moved_this_frame = true
 }
 
-pub fn Input.add_mouse_wheel(mut self: Input, delta: f32) {
-    self.wheel = self.wheel + delta
+pub fn Input.add_mouse_wheel(mut inp: Input, delta: f32) {
+    inp.wheel = inp.wheel + delta
 }
 
-pub fn Input.push_char(mut self: Input, codepoint: u32) {
-    if codepoint != 0u32 && self.char_len < CHAR_QUEUE_CAP {
-        self.chars[self.char_len.to_u64()] = codepoint
-        self.char_len = self.char_len + 1u32
+pub fn Input.push_char(mut inp: Input, codepoint: u32) {
+    if codepoint != 0u32 && inp.char_len < CHAR_QUEUE_CAP {
+        inp.chars[inp.char_len.to_u64()] = codepoint
+        inp.char_len = inp.char_len + 1u32
     }
 }
 
-pub fn Input.char_count(self: Input) -> u32 {
-    self.char_len
+pub fn Input.char_count(inp: Input) -> u32 {
+    inp.char_len
 }
 
-pub fn Input.char_at(self: Input, idx: u32) -> u32 {
-    if idx < self.char_len { self.chars[idx.to_u64()] } else { 0u32 }
+pub fn Input.char_at(inp: Input, idx: u32) -> u32 {
+    if idx < inp.char_len { inp.chars[idx.to_u64()] } else { 0u32 }
 }
 
-pub fn Input.set_gamepad(mut self: Input, connected: bool, buttons_mask: u32, ax0: f32, ax1: f32, ax2: f32, ax3: f32) {
-    self.gp_connected = connected
+pub fn Input.set_gamepad(mut inp: Input, connected: bool, buttons_mask: u32, ax0: f32, ax1: f32, ax2: f32, ax3: f32) {
+    inp.gp_connected = connected
     if connected {
-        self.gp_curr = buttons_mask
-        self.gp_axes = [ax0, ax1, ax2, ax3]
+        inp.gp_curr = buttons_mask
+        inp.gp_axes = [ax0, ax1, ax2, ax3]
     } else {
-        self.gp_curr = 0u32
-        self.gp_axes = [0.0; 4]
+        inp.gp_curr = 0u32
+        inp.gp_axes = [0.0; 4]
     }
 }
 
-pub fn Input.is_key_down(self: Input, key: Key) -> bool {
+pub fn Input.is_key_down(inp: Input, key: Key) -> bool {
     let ix = key.to_index()
-    if ix < 127u64 { self.keys_curr[ix] } else { false }
+    if ix < 127u64 { inp.keys_curr[ix] } else { false }
 }
 
-pub fn Input.is_key_up(self: Input, key: Key) -> bool {
-    !self.is_key_down(key)
+pub fn Input.is_key_up(inp: Input, key: Key) -> bool {
+    !inp.is_key_down(key)
 }
 
-pub fn Input.is_key_pressed(self: Input, key: Key) -> bool {
+pub fn Input.is_key_pressed(inp: Input, key: Key) -> bool {
     let ix = key.to_index()
-    if ix < 127u64 { self.keys_curr[ix] && !self.keys_prev[ix] } else { false }
+    if ix < 127u64 { inp.keys_curr[ix] && !inp.keys_prev[ix] } else { false }
 }
 
-pub fn Input.is_key_released(self: Input, key: Key) -> bool {
+pub fn Input.is_key_released(inp: Input, key: Key) -> bool {
     let ix = key.to_index()
-    if ix < 127u64 { !self.keys_curr[ix] && self.keys_prev[ix] } else { false }
+    if ix < 127u64 { !inp.keys_curr[ix] && inp.keys_prev[ix] } else { false }
 }
 
-pub fn Input.is_mouse_down(self: Input, button: MouseButton) -> bool {
-    self.mouse_curr[button.to_index()]
+pub fn Input.is_mouse_down(inp: Input, button: MouseButton) -> bool {
+    inp.mouse_curr[button.to_index()]
 }
 
-pub fn Input.is_mouse_pressed(self: Input, button: MouseButton) -> bool {
+pub fn Input.is_mouse_pressed(inp: Input, button: MouseButton) -> bool {
     let ix = button.to_index()
-    self.mouse_curr[ix] && !self.mouse_prev[ix]
+    inp.mouse_curr[ix] && !inp.mouse_prev[ix]
 }
 
-pub fn Input.is_mouse_released(self: Input, button: MouseButton) -> bool {
+pub fn Input.is_mouse_released(inp: Input, button: MouseButton) -> bool {
     let ix = button.to_index()
-    !self.mouse_curr[ix] && self.mouse_prev[ix]
+    !inp.mouse_curr[ix] && inp.mouse_prev[ix]
 }
 
-pub fn Input.mouse_pos(self: Input) -> Vec2 { self.pos }
-pub fn Input.mouse_delta(self: Input) -> Vec2 { self.pos.sub(self.prev_pos) }
-pub fn Input.mouse_moved(self: Input) -> bool { self.moved_this_frame }
-pub fn Input.has_mouse_pos(self: Input) -> bool { self.has_mouse }
-pub fn Input.mouse_wheel(self: Input) -> f32 { self.wheel }
+pub fn Input.mouse_pos(inp: Input) -> Vec2 { inp.pos }
+pub fn Input.mouse_delta(inp: Input) -> Vec2 { inp.pos.sub(inp.prev_pos) }
+pub fn Input.mouse_moved(inp: Input) -> bool { inp.moved_this_frame }
+pub fn Input.has_mouse_pos(inp: Input) -> bool { inp.has_mouse }
+pub fn Input.mouse_wheel(inp: Input) -> f32 { inp.wheel }
 
-pub fn Input.is_gamepad_connected(self: Input) -> bool { self.gp_connected }
+pub fn Input.is_gamepad_connected(inp: Input) -> bool { inp.gp_connected }
 
-pub fn Input.is_gamepad_down(self: Input, btn: GamepadButton) -> bool {
-    (self.gp_curr & btn.bit()) != 0u32
+pub fn Input.is_gamepad_down(inp: Input, btn: GamepadButton) -> bool {
+    (inp.gp_curr & btn.bit()) != 0u32
 }
 
-pub fn Input.is_gamepad_pressed(self: Input, btn: GamepadButton) -> bool {
+pub fn Input.is_gamepad_pressed(inp: Input, btn: GamepadButton) -> bool {
     let b = btn.bit()
-    (self.gp_curr & b) != 0u32 && (self.gp_prev & b) == 0u32
+    (inp.gp_curr & b) != 0u32 && (inp.gp_prev & b) == 0u32
 }
 
-pub fn Input.is_gamepad_released(self: Input, btn: GamepadButton) -> bool {
+pub fn Input.is_gamepad_released(inp: Input, btn: GamepadButton) -> bool {
     let b = btn.bit()
-    (self.gp_curr & b) == 0u32 && (self.gp_prev & b) != 0u32
+    (inp.gp_curr & b) == 0u32 && (inp.gp_prev & b) != 0u32
 }
 
-pub fn Input.gamepad_axis(self: Input, axis: u32) -> f32 {
-    if axis < GAMEPAD_AXIS_COUNT { self.gp_axes[axis.to_u64()] } else { 0.0 }
+pub fn Input.gamepad_axis(inp: Input, axis: u32) -> f32 {
+    if axis < GAMEPAD_AXIS_COUNT { inp.gp_axes[axis.to_u64()] } else { 0.0 }
 }
