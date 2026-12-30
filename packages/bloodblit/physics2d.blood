@@ -1,0 +1,237 @@
+/// Deterministic 2D uniform-grid AABB movement/collision resolution and platformer jump assist.
+namespace bloodblit
+
+@derive(Eq, Copy, Show)
+pub enum TileSolid {
+    Empty
+    Solid
+    OneWay
+}
+
+@derive(Copy, Eq)
+pub struct MoveHit {
+    pub hit_left: bool = false
+    pub hit_right: bool = false
+    pub hit_top: bool = false
+    pub hit_bottom: bool = false
+    pub on_one_way: bool = false
+}
+
+@derive(Copy)
+pub struct GridMoveResult {
+    pub rect: Rect
+    pub vel: Vec2
+    pub hit: MoveHit
+}
+
+@derive(Copy)
+pub struct JumpAssist {
+    pub coyote_time: f32 = 0.10
+    pub buffer_time: f32 = 0.10
+    pub coyote_timer: f32 = 0.0
+    pub buffer_timer: f32 = 0.0
+}
+
+pub fn JumpAssist.new(coyote_time: f32, buffer_time: f32) -> JumpAssist {
+    JumpAssist {
+        coyote_time: max_f32(0.0, coyote_time)
+        buffer_time: max_f32(0.0, buffer_time)
+        coyote_timer: 0.0
+        buffer_timer: 0.0
+    }
+}
+
+pub fn JumpAssist.tick(mut ja: JumpAssist, dt: f32, grounded: bool, jump_pressed: bool) {
+    let step = if dt > 0.0 { dt } else { 0.0 }
+    if grounded {
+        ja.coyote_timer = ja.coyote_time
+    } else {
+        ja.coyote_timer = max_f32(0.0, ja.coyote_timer - step)
+    }
+    if jump_pressed {
+        ja.buffer_timer = ja.buffer_time
+    } else {
+        ja.buffer_timer = max_f32(0.0, ja.buffer_timer - step)
+    }
+}
+
+pub fn JumpAssist.can_jump(ja: JumpAssist) -> bool {
+    ja.coyote_timer > 0.0 && ja.buffer_timer > 0.0
+}
+
+pub fn JumpAssist.consume_jump(mut ja: JumpAssist) {
+    ja.coyote_timer = 0.0
+    ja.buffer_timer = 0.0
+}
+
+pub fn JumpAssist.reset(mut ja: JumpAssist) {
+    ja.coyote_timer = 0.0
+    ja.buffer_timer = 0.0
+}
+
+/// Deterministic axis-separated X then Y AABB collision against a uniform square tile grid.
+pub fn move_and_collide_grid(
+    rect: Rect,
+    vel: Vec2,
+    dt: f32,
+    tile_size: f32,
+    drop_through: bool,
+    query: |i32, i32| -> TileSolid from { query },
+) -> GridMoveResult {
+    let eps: f32 = 0.001
+    let r = rect
+    let v = vel
+    let hit = MoveHit {}
+    if tile_size <= 0.0 || dt <= 0.0 {
+        return GridMoveResult { rect: r, vel: v, hit }
+    }
+
+    // 1. Horizontal axis resolution
+    let dx = v.x * dt
+    if dx != 0.0 {
+        let old_x = r.x
+        let old_right = r.x + r.w
+        r.x = r.x + dx
+        let y_min = if r.h > eps * 2.0 { r.y + eps } else { r.y }
+        let y_max = if r.h > eps * 2.0 { r.y + r.h - eps } else { r.y + r.h }
+        let row0 = std.f32.floor(y_min / tile_size).to_i32()
+        let row1 = std.f32.floor(y_max / tile_size).to_i32()
+
+        if dx > 0.0 {
+            let col0 = std.f32.floor(old_right / tile_size).to_i32() - 1i32
+            let col1 = std.f32.floor((r.x + r.w) / tile_size).to_i32()
+            let best_x = r.x
+            let collided = false
+            for row in row0..=row1 {
+                for col in col0..=col1 {
+                    let tile_left = col.to_f32() * tile_size
+                    let tile_right = tile_left + tile_size
+                    if r.x + r.w > tile_left && old_x < tile_right && old_right <= tile_right {
+                        if query(col, row) is .Solid {
+                            let cand = tile_left - r.w
+                            if !collided || cand < best_x {
+                                best_x = cand
+                                collided = true
+                            }
+                        }
+                    }
+                }
+            }
+            if collided {
+                r.x = best_x
+                v.x = 0.0
+                hit.hit_right = true
+            }
+        } else {
+            let col0 = std.f32.floor(r.x / tile_size).to_i32()
+            let col1 = std.f32.floor(old_x / tile_size).to_i32() + 1i32
+            let best_x = r.x
+            let collided = false
+            for row in row0..=row1 {
+                for col in col0..=col1 {
+                    let tile_left = col.to_f32() * tile_size
+                    let tile_right = tile_left + tile_size
+                    if r.x < tile_right && old_right > tile_left && old_x >= tile_left {
+                        if query(col, row) is .Solid {
+                            let cand = tile_right
+                            if !collided || cand > best_x {
+                                best_x = cand
+                                collided = true
+                            }
+                        }
+                    }
+                }
+            }
+            if collided {
+                r.x = best_x
+                v.x = 0.0
+                hit.hit_left = true
+            }
+        }
+    }
+
+    // 2. Vertical axis resolution
+    let dy = v.y * dt
+    if dy != 0.0 {
+        let old_y = r.y
+        let prev_bottom = r.y + r.h
+        r.y = r.y + dy
+        let x_min = if r.w > eps * 2.0 { r.x + eps } else { r.x }
+        let x_max = if r.w > eps * 2.0 { r.x + r.w - eps } else { r.x + r.w }
+        let col0 = std.f32.floor(x_min / tile_size).to_i32()
+        let col1 = std.f32.floor(x_max / tile_size).to_i32()
+
+        if dy > 0.0 {
+            let row0 = std.f32.floor(prev_bottom / tile_size).to_i32() - 1i32
+            let row1 = std.f32.floor((r.y + r.h) / tile_size).to_i32()
+            let best_y = r.y
+            let collided = false
+            let landed_one_way = false
+            for row in row0..=row1 {
+                let tile_top = row.to_f32() * tile_size
+                let tile_bottom = tile_top + tile_size
+                if r.y + r.h > tile_top && old_y < tile_bottom && prev_bottom <= tile_bottom {
+                    for col in col0..=col1 {
+                        let solid = query(col, row)
+                        match solid {
+                            .Empty => {}
+                            .Solid => {
+                                let cand = tile_top - r.h
+                                if !collided || cand < best_y {
+                                    best_y = cand
+                                    collided = true
+                                    landed_one_way = false
+                                } else if cand == best_y {
+                                    landed_one_way = false
+                                }
+                            }
+                            .OneWay => {
+                                if !drop_through && prev_bottom <= tile_top + 0.5 {
+                                    let cand = tile_top - r.h
+                                    if !collided || cand < best_y {
+                                        best_y = cand
+                                        collided = true
+                                        landed_one_way = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if collided {
+                r.y = best_y
+                v.y = 0.0
+                hit.hit_bottom = true
+                hit.on_one_way = landed_one_way
+            }
+        } else {
+            let row0 = std.f32.floor(r.y / tile_size).to_i32()
+            let row1 = std.f32.floor(old_y / tile_size).to_i32() + 1i32
+            let best_y = r.y
+            let collided = false
+            for row in row0..=row1 {
+                let tile_top = row.to_f32() * tile_size
+                let tile_bottom = tile_top + tile_size
+                if r.y < tile_bottom && prev_bottom > tile_top && old_y >= tile_top {
+                    for col in col0..=col1 {
+                        if query(col, row) is .Solid {
+                            let cand = tile_bottom
+                            if !collided || cand > best_y {
+                                best_y = cand
+                                collided = true
+                            }
+                        }
+                    }
+                }
+            }
+            if collided {
+                r.y = best_y
+                v.y = 0.0
+                hit.hit_top = true
+            }
+        }
+    }
+
+    GridMoveResult { rect: r, vel: v, hit }
+}

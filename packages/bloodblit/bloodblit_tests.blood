@@ -345,3 +345,410 @@ test "Sound.from_wav decodes 16-bit PCM WAV, AudioMixer resamples, and AudioQueu
     }
     assert peak > 0.05
 }
+
+test "Math2D smoothstep, easings, and Vec2.approach" {
+    assert approx(bloodblit.smoothstep(0.0, 10.0, -5.0), 0.0, 0.0001)
+    assert approx(bloodblit.smoothstep(0.0, 10.0, 5.0), 0.5, 0.0001)
+    assert approx(bloodblit.smoothstep(0.0, 10.0, 15.0), 1.0, 0.0001)
+    assert approx(bloodblit.smoothstep(5.0, 5.0, 3.0), 0.0, 0.0001)
+    assert approx(bloodblit.smoothstep(5.0, 5.0, 5.0), 1.0, 0.0001)
+
+    assert approx(bloodblit.ease_out_quad(-1.0), 0.0, 0.0001)
+    assert approx(bloodblit.ease_out_quad(0.5), 0.75, 0.0001)
+    assert approx(bloodblit.ease_out_quad(2.0), 1.0, 0.0001)
+
+    assert approx(bloodblit.ease_in_out_quad(-0.5), 0.0, 0.0001)
+    assert approx(bloodblit.ease_in_out_quad(0.25), 0.125, 0.0001)
+    assert approx(bloodblit.ease_in_out_quad(0.5), 0.5, 0.0001)
+    assert approx(bloodblit.ease_in_out_quad(0.75), 0.875, 0.0001)
+    assert approx(bloodblit.ease_in_out_quad(1.5), 1.0, 0.0001)
+
+    assert approx(bloodblit.ease_out_cubic(-1.0), 0.0, 0.0001)
+    assert approx(bloodblit.ease_out_cubic(0.5), 0.875, 0.0001)
+    assert approx(bloodblit.ease_out_cubic(2.0), 1.0, 0.0001)
+
+    assert approx(bloodblit.ease_out_back(-0.5), 0.0, 0.0001)
+    assert approx(bloodblit.ease_out_back(0.0), 0.0, 0.0001)
+    assert approx(bloodblit.ease_out_back(1.0), 1.0, 0.0001)
+    assert approx(bloodblit.ease_out_back(2.0), 1.0, 0.0001)
+    assert bloodblit.ease_out_back(0.5) > 1.0
+
+    let start = bloodblit.Vec2.new(10.0, 20.0)
+    let goal = bloodblit.Vec2.new(13.0, 24.0) // distance = 5.0
+    let noop = bloodblit.Vec2.approach(start, goal, 0.0)
+    assert approx(noop.x, 10.0, 0.0001)
+    assert approx(noop.y, 20.0, 0.0001)
+    let neg = bloodblit.Vec2.approach(start, goal, -2.0)
+    assert approx(neg.x, 10.0, 0.0001)
+    let step = bloodblit.Vec2.approach(start, goal, 2.5)
+    assert approx(step.x, 11.5, 0.001)
+    assert approx(step.y, 22.0, 0.001)
+    let arrived = bloodblit.Vec2.approach(start, goal, 10.0)
+    assert approx(arrived.x, 13.0, 0.0001)
+    assert approx(arrived.y, 24.0, 0.0001)
+}
+
+test "Color.to_grayscale and Color.desaturate" {
+    let pure_red = bloodblit.Color.rgba(255u8, 0u8, 0u8, 128u8)
+    let gray_red = pure_red.to_grayscale()
+    assert gray_red.r == gray_red.g
+    assert gray_red.g == gray_red.b
+    assert gray_red.r == 54u8
+    assert gray_red.a == 128u8
+
+    let pure_green = bloodblit.Color.rgba(0u8, 255u8, 0u8, 200u8)
+    let gray_green = pure_green.to_grayscale()
+    assert gray_green.r == 182u8
+    assert gray_green.a == 200u8
+
+    let white_g = bloodblit.WHITE.to_grayscale()
+    assert white_g == bloodblit.WHITE
+
+    assert pure_red.desaturate(-0.5) == pure_red
+    assert pure_red.desaturate(0.0) == pure_red
+    assert pure_red.desaturate(1.0) == gray_red
+    assert pure_red.desaturate(2.0) == gray_red
+    let half = pure_red.desaturate(0.5)
+    assert half.r > gray_red.r && half.r < pure_red.r
+    assert half.g > 0u8 && half.g < gray_red.g
+    assert half.a == 128u8
+}
+
+test "DrawList and SoftwareRenderer ellipse and vertical gradient" {
+    let store = bloodblit.TextureStore.new()
+    let list = bloodblit.DrawList.new(64u32, 48u32)
+    list.clear(bloodblit.BLACK)
+    list.draw_ellipse(20.0, 12.0, 12.0, 5.0, bloodblit.RED)
+    list.draw_ellipse_v(bloodblit.Vec2.new(48.0, 12.0), 6.0, 10.0, bloodblit.GREEN)
+    list.draw_rect_gradient_v(
+        bloodblit.Rect.new(4.0, 24.0, 20.0, 16.0),
+        bloodblit.BLUE,
+        bloodblit.YELLOW,
+    )
+    // Scissor + semi-transparent alpha check on gradient & ellipse
+    list.begin_scissor(bloodblit.Rect.new(30.0, 24.0, 10.0, 16.0))
+    list.draw_rect_gradient_v(
+        bloodblit.Rect.new(30.0, 24.0, 24.0, 16.0),
+        bloodblit.Color.rgba(255u8, 0u8, 0u8, 128u8),
+        bloodblit.Color.rgba(0u8, 0u8, 255u8, 128u8),
+    )
+    list.end_scissor()
+
+    let fb = bloodblit.Framebuffer.new(64u32, 48u32)
+    bloodblit.render(list, store, mut fb)
+
+    // Wide horizontal ellipse at (20, 12), rx=12, ry=5
+    assert fb.pixel_at(20u32, 12u32) == bloodblit.RED
+    assert fb.pixel_at(30u32, 12u32) == bloodblit.RED
+    assert fb.pixel_at(20u32, 18u32) == bloodblit.BLACK
+    // Tall vertical ellipse at (48, 12), rx=6, ry=10
+    assert fb.pixel_at(48u32, 12u32) == bloodblit.GREEN
+    assert fb.pixel_at(48u32, 20u32) == bloodblit.GREEN
+    assert fb.pixel_at(56u32, 12u32) == bloodblit.BLACK
+
+    // Vertical gradient BLUE -> YELLOW at (4..24, 24..40)
+    let top_px = fb.pixel_at(10u32, 24u32)
+    let mid_px = fb.pixel_at(10u32, 32u32)
+    let bot_px = fb.pixel_at(10u32, 39u32)
+    assert top_px.b > 200u8 && top_px.r < 30u8
+    assert mid_px.r > 100u8 && mid_px.b > 90u8
+    assert bot_px.r > 200u8 && bot_px.b < 30u8
+
+    // Scissor clipped at x = 40 and alpha blended over BLACK
+    let sc_top = fb.pixel_at(35u32, 24u32)
+    assert sc_top.r > 100u8 && sc_top.r < 150u8 && sc_top.a == 255u8
+    assert fb.pixel_at(45u32, 24u32) == bloodblit.BLACK
+}
+
+test "ParticleSystem emit, burst, cone, update compaction, max cap, and draw" {
+    let ps = bloodblit.ParticleSystem.new(5u64)
+    // Dead particle ignored
+    ps.emit(bloodblit.Particle { life: 0.0, max_life: 1.0 })
+    assert ps.len() == 0u64
+
+    // Burst respects max_particles cap
+    let rng = bloodblit.Rng.from_seed(1234u64)
+    ps.emit_burst(
+        mut rng,
+        bloodblit.Vec2.new(32.0, 24.0),
+        10u32,
+        20.0,
+        40.0,
+        0.5,
+        1.0,
+        6.0,
+        2.0,
+        bloodblit.Vec2.new(0.0, 100.0),
+        bloodblit.WHITE,
+        bloodblit.RED,
+        .Circle,
+    )
+    assert ps.len() == 5u64
+
+    ps.clear()
+    assert ps.len() == 0u64
+
+    // Cone direction & velocity check
+    ps.emit_cone(
+        mut rng,
+        bloodblit.Vec2.new(10.0, 10.0),
+        0.0,
+        0.2,
+        3u32,
+        50.0,
+        50.0,
+        0.4,
+        0.4,
+        4.0,
+        4.0,
+        bloodblit.Vec2.ZERO,
+        bloodblit.GOLD,
+        bloodblit.GOLD,
+        .Square,
+    )
+    assert ps.len() == 3u64
+    for i in 0u64..ps.len() {
+        assert ps.particles[i].vel.x > 40.0
+    }
+
+    // Add one short-lived particle and one long-lived particle to verify compaction
+    ps.emit(bloodblit.Particle {
+        pos: bloodblit.Vec2.new(32.0, 24.0)
+        vel: bloodblit.Vec2.new(10.0, 0.0)
+        accel: bloodblit.Vec2.new(0.0, 20.0)
+        life: 0.1
+        max_life: 0.5
+        size: 8.0
+        end_size: 2.0
+        color: bloodblit.WHITE
+        end_color: bloodblit.RED
+        shape: .Square
+    })
+    ps.emit(bloodblit.Particle {
+        pos: bloodblit.Vec2.new(20.0, 20.0)
+        vel: bloodblit.Vec2.new(0.0, 0.0)
+        accel: bloodblit.Vec2.ZERO
+        life: 1.0
+        max_life: 1.0
+        size: 6.0
+        end_size: 6.0
+        color: bloodblit.GREEN
+        end_color: bloodblit.GREEN
+        shape: .Circle
+    })
+    assert ps.len() == 5u64
+
+    ps.update(0.2)
+    // The 0.1s particle expired; 4 remain
+    assert ps.len() == 4u64
+    // The 1.0s particle stayed at (20, 20) and life is 0.8
+    assert approx(ps.particles[3].life, 0.8, 0.001)
+
+    let store = bloodblit.TextureStore.new()
+    let list = bloodblit.DrawList.new(64u32, 48u32)
+    list.clear(bloodblit.BLACK)
+    ps.draw(mut list)
+    let fb = bloodblit.Framebuffer.new(64u32, 48u32)
+    bloodblit.render(list, store, mut fb)
+    assert fb.pixel_at(20u32, 20u32) == bloodblit.GREEN
+}
+
+test "JumpAssist coyote time, jump buffer, consume, and reset" {
+    let ja = bloodblit.JumpAssist.new(0.12, 0.10)
+    assert !ja.can_jump()
+
+    // Grounded sets coyote timer, jump press sets buffer timer
+    ja.tick(0.016, true, false)
+    assert ja.coyote_timer > 0.10
+    assert !ja.can_jump()
+
+    // Leave ground, still within coyote window, press jump
+    ja.tick(0.05, false, true)
+    assert ja.coyote_timer > 0.0
+    assert ja.buffer_timer > 0.0
+    assert ja.can_jump()
+
+    ja.consume_jump()
+    assert !ja.can_jump()
+    assert approx(ja.coyote_timer, 0.0, 0.0001)
+    assert approx(ja.buffer_timer, 0.0, 0.0001)
+
+    // Jump buffered before landing, then lands within buffer window
+    ja.tick(0.02, false, true)
+    assert !ja.can_jump()
+    ja.tick(0.04, true, false)
+    assert ja.can_jump()
+
+    // Buffer expires after window
+    ja.tick(0.20, true, false)
+    assert !ja.can_jump()
+
+    ja.tick(0.01, true, true)
+    assert ja.can_jump()
+    ja.reset()
+    assert !ja.can_jump()
+}
+
+priv fn test_grid_query(col: i32, row: i32) -> bloodblit.TileSolid {
+    if row == 4i32 && col >= 0i32 && col <= 5i32 { return .Solid }
+    if row == 0i32 && col == 2i32 { return .Solid }
+    if col == 4i32 && row >= 1i32 && row <= 3i32 { return .Solid }
+    if col == 0i32 && row >= 1i32 && row <= 3i32 { return .Solid }
+    if row == 2i32 && col >= 1i32 && col <= 3i32 { return .OneWay }
+    .Empty
+}
+
+test "move_and_collide_grid solid walls, floor seams, ceiling, and one-way platforms" {
+    // 8x6 grid of 16px tiles:
+    // row 0: ceiling solid at col 2
+    // row 2: one-way platform at cols 1..=3
+    // row 4: solid floor at cols 0..=5
+    // col 0 & 4: solid walls at rows 1..=3
+
+    // 1. Sliding horizontally along solid floor seam (y=48, h=16 -> bottom=64 == row 4 top)
+    let slide = bloodblit.move_and_collide_grid(
+        bloodblit.Rect.new(20.0, 48.0, 12.0, 16.0),
+        bloodblit.Vec2.new(120.0, 0.0),
+        0.1,
+        16.0,
+        false,
+        { col, row => test_grid_query(col, row) },
+    )
+    assert approx(slide.rect.x, 32.0, 0.001)
+    assert !slide.hit.hit_right
+    assert !slide.hit.hit_bottom
+
+    // 2. Hitting right solid wall at col 4 (x=64)
+    let wall_r = bloodblit.move_and_collide_grid(
+        bloodblit.Rect.new(50.0, 48.0, 12.0, 16.0),
+        bloodblit.Vec2.new(100.0, 0.0),
+        0.1,
+        16.0,
+        false,
+        { col, row => test_grid_query(col, row) },
+    )
+    assert wall_r.hit.hit_right
+    assert approx(wall_r.rect.x, 52.0, 0.001)
+    assert approx(wall_r.vel.x, 0.0, 0.001)
+
+    // 3. Hitting left solid wall at col 0 (right edge x=16)
+    let wall_l = bloodblit.move_and_collide_grid(
+        bloodblit.Rect.new(20.0, 48.0, 12.0, 16.0),
+        bloodblit.Vec2.new(-100.0, 0.0),
+        0.1,
+        16.0,
+        false,
+        { col, row => test_grid_query(col, row) },
+    )
+    assert wall_l.hit.hit_left
+    assert approx(wall_l.rect.x, 16.0, 0.001)
+    assert approx(wall_l.vel.x, 0.0, 0.001)
+
+    // 4. Ceiling stop at row 0 (bottom edge y=16), col 2
+    let ceil_hit = bloodblit.move_and_collide_grid(
+        bloodblit.Rect.new(34.0, 20.0, 12.0, 12.0),
+        bloodblit.Vec2.new(0.0, -100.0),
+        0.1,
+        16.0,
+        false,
+        { col, row => test_grid_query(col, row) },
+    )
+    assert ceil_hit.hit.hit_top
+    assert approx(ceil_hit.rect.y, 16.0, 0.001)
+    assert approx(ceil_hit.vel.y, 0.0, 0.001)
+
+    // 5. One-way platform landing from above (row 2 top is y=32, col 1 has no ceiling)
+    let oneway_land = bloodblit.move_and_collide_grid(
+        bloodblit.Rect.new(18.0, 14.0, 12.0, 16.0),
+        bloodblit.Vec2.new(0.0, 100.0),
+        0.1,
+        16.0,
+        false,
+        { col, row => test_grid_query(col, row) },
+    )
+    assert oneway_land.hit.hit_bottom
+    assert oneway_land.hit.on_one_way
+    assert approx(oneway_land.rect.y, 16.0, 0.001)
+    assert approx(oneway_land.vel.y, 0.0, 0.001)
+
+    // 6. One-way platform jump-through from below (moving up across y=32)
+    let oneway_up = bloodblit.move_and_collide_grid(
+        bloodblit.Rect.new(18.0, 36.0, 12.0, 16.0),
+        bloodblit.Vec2.new(0.0, -100.0),
+        0.1,
+        16.0,
+        false,
+        { col, row => test_grid_query(col, row) },
+    )
+    assert !oneway_up.hit.hit_top
+    assert approx(oneway_up.rect.y, 26.0, 0.001)
+
+    // 7. One-way platform drop_through = true
+    let oneway_drop = bloodblit.move_and_collide_grid(
+        bloodblit.Rect.new(18.0, 16.0, 12.0, 16.0),
+        bloodblit.Vec2.new(0.0, 100.0),
+        0.1,
+        16.0,
+        true,
+        { col, row => test_grid_query(col, row) },
+    )
+    assert !oneway_drop.hit.hit_bottom
+    assert !oneway_drop.hit.on_one_way
+    assert approx(oneway_drop.rect.y, 26.0, 0.001)
+}
+
+test "Sound.chord, Sound.arpeggio, and Sound.mix" {
+    let empty_f: [f32] = []
+    let empty_chord = bloodblit.Sound.chord(empty_f, 0.05, .Sine, 0.5)
+    assert empty_chord.samples.len() > 0u64
+    let empty_arp = bloodblit.Sound.arpeggio(empty_f, 0.05, .Sine, 0.5)
+    assert empty_arp.samples.len() == 0u64
+
+    let freqs: [f32] = [261.63, 329.63, 392.0]
+    let chord = bloodblit.Sound.chord(freqs, 0.1, .Triangle, 0.6)
+    assert chord.samples.len() == 4410u64
+    let chord_peak: f32 = 0.0
+    for i in 0u64..chord.samples.len() {
+        let s = chord.samples[i]
+        assert std.f32.is_finite(s)
+        assert s >= -1.0 && s <= 1.0
+        if std.f32.abs(s) > chord_peak { chord_peak = std.f32.abs(s) }
+    }
+    assert chord_peak > 0.05
+
+    let arp = bloodblit.Sound.arpeggio(freqs, 0.05, .Square, 0.4)
+    assert arp.samples.len() == 6615u64
+    let arp_peak: f32 = 0.0
+    for i in 0u64..arp.samples.len() {
+        let s = arp.samples[i]
+        assert std.f32.is_finite(s)
+        assert s >= -1.0 && s <= 1.0
+        if std.f32.abs(s) > arp_peak { arp_peak = std.f32.abs(s) }
+    }
+    assert arp_peak > 0.05
+
+    let mixed_same = bloodblit.Sound.mix(chord, arp)
+    assert mixed_same.sample_rate == chord.sample_rate
+    assert mixed_same.samples.len() == arp.samples.len()
+    for i in 0u64..mixed_same.samples.len() {
+        let s = mixed_same.samples[i]
+        assert std.f32.is_finite(s)
+        assert s >= -1.0 && s <= 1.0
+    }
+
+    // Resampled mix (22050 Hz mixed into 44100 Hz)
+    let low_sr = bloodblit.Sound {
+        sample_rate: 22050u32
+        samples: std.Vec.filled<f32>(1000u64, 0.8)
+    }
+    let high_sr = bloodblit.Sound {
+        sample_rate: 44100u32
+        samples: std.Vec.filled<f32>(1000u64, 0.5)
+    }
+    let mixed_resamp = bloodblit.Sound.mix(high_sr, low_sr)
+    assert mixed_resamp.sample_rate == 44100u32
+    assert mixed_resamp.samples.len() == 2000u64
+    // First 1000 samples sum 0.5 + 0.8 -> clamped to 1.0
+    assert approx(mixed_resamp.samples[100], 1.0, 0.001)
+    assert approx(mixed_resamp.samples[1500], 0.8, 0.01)
+}

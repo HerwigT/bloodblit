@@ -537,5 +537,13 @@ export async function startBloodblit(wasmUrl, canvas, options = {}) {
     e.bb_destroy(handle)
   }
 
-  return { destroy, toggleFullscreen, resize }
+  function setKey(code, down) {
+    if (down) ensureAudio()
+    const keyId = CODE_TO_KEY_ID[code]
+    if (keyId !== undefined) {
+      e.bb_key(handle, keyId, down ? 1 : 0)
+    }
+  }
+
+  return { destroy, toggleFullscreen, resize, setKey }
 }

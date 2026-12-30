@@ -101,6 +101,19 @@ pub fn Color.lerp(a: Color, b: Color, t: f32) -> Color {
     }
 }
 
+/// Converts `c` to grayscale using Rec.709 luminance while preserving `c.a`.
+pub fn Color.to_grayscale(c: Color) -> Color {
+    let lum = clamp_byte_f32(
+        0.2126 * c.r.to_f32() + 0.7152 * c.g.to_f32() + 0.0722 * c.b.to_f32()
+    )
+    Color { r: lum, g: lum, b: lum, a: c.a }
+}
+
+/// Desaturates `c` toward its Rec.709 grayscale equivalent by `amount` clamped to `[0.0, 1.0]`.
+pub fn Color.desaturate(c: Color, amount: f32) -> Color {
+    Color.lerp(c, c.to_grayscale(), clamp01(amount))
+}
+
 /// Multiplies `src` by `tint` channel-wise (raylib sprite tinting).
 pub fn Color.tint(src: Color, tint: Color) -> Color {
     Color {

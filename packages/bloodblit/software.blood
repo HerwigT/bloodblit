@@ -183,6 +183,30 @@ priv fn fill_axis_rect(
     }
 }
 
+priv fn fill_rect_gradient_v(
+    mut pixels: [u8],
+    stride_px: u64,
+    clip: ClipBounds,
+    rect: Rect,
+    top: Color,
+    bottom: Color,
+    mode: BlendMode,
+) {
+    if rect.w <= 0.0 || rect.h <= 0.0 { return }
+    if top.a == 0u8 && bottom.a == 0u8 && !(mode is .Replace) { return }
+    let cx0 = clamp_i32(std.f32.floor(rect.x).to_i32(), clip.x0, clip.x1)
+    let cy0 = clamp_i32(std.f32.floor(rect.y).to_i32(), clip.y0, clip.y1)
+    let cx1 = clamp_i32(std.f32.ceil(rect.x + rect.w).to_i32(), clip.x0, clip.x1)
+    let cy1 = clamp_i32(std.f32.ceil(rect.y + rect.h).to_i32(), clip.y0, clip.y1)
+    if cx0 >= cx1 || cy0 >= cy1 { return }
+    let inv_h = 1.0 / rect.h
+    for y in cy0..cy1 {
+        let t = clamp_f32((y.to_f32() + 0.5 - rect.y) * inv_h, 0.0, 1.0)
+        let col = Color.lerp(top, bottom, t)
+        fill_span(mut pixels, stride_px, y, cx0, cx1, col, mode)
+    }
+}
+
 priv fn edge_fn(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
     (bx - ax) * (py - ay) - (by - ay) * (px - ax)
 }
@@ -297,6 +321,33 @@ priv fn fill_circle(
         let rem = r2 - dy * dy
         if rem >= 0.0 {
             let half_w = std.f32.sqrt(rem)
+            let sx0 = clamp_i32(std.f32.ceil(center.x - half_w - 0.5).to_i32(), clip.x0, clip.x1)
+            let sx1 = clamp_i32(std.f32.floor(center.x + half_w - 0.5).to_i32() + 1i32, clip.x0, clip.x1)
+            fill_span(mut pixels, stride_px, y, sx0, sx1, color, mode)
+        }
+    }
+}
+
+priv fn fill_ellipse(
+    mut pixels: [u8],
+    stride_px: u64,
+    clip: ClipBounds,
+    center: Vec2,
+    rx: f32,
+    ry: f32,
+    color: Color,
+    mode: BlendMode,
+) {
+    if rx <= 0.0 || ry <= 0.0 { return }
+    if color.a == 0u8 && !(mode is .Replace) { return }
+    let inv_ry = 1.0 / ry
+    let y0 = clamp_i32(std.f32.floor(center.y - ry).to_i32(), clip.y0, clip.y1)
+    let y1 = clamp_i32(std.f32.ceil(center.y + ry).to_i32(), clip.y0, clip.y1)
+    for y in y0..y1 {
+        let ny = (y.to_f32() + 0.5 - center.y) * inv_ry
+        let rem = 1.0 - ny * ny
+        if rem >= 0.0 {
+            let half_w = rx * std.f32.sqrt(rem)
             let sx0 = clamp_i32(std.f32.ceil(center.x - half_w - 0.5).to_i32(), clip.x0, clip.x1)
             let sx1 = clamp_i32(std.f32.floor(center.x + half_w - 0.5).to_i32() + 1i32, clip.x0, clip.x1)
             fill_span(mut pixels, stride_px, y, sx0, sx1, color, mode)
@@ -739,11 +790,20 @@ pub fn render_into(
             .RectPro { rect, origin, rotation_deg, color } => {
                 draw_rotated_rect(mut pixels, stride_px, clip, cam, rect, origin, rotation_deg, color, blend_mode)
             }
+            .RectGradientV { rect, top, bottom } => {
+                let p0 = to_screen(cam, Vec2.new(rect.x, rect.y))
+                let s = cam_scale(cam)
+                fill_rect_gradient_v(mut pixels, stride_px, clip, Rect.new(p0.x, p0.y, rect.w * s, rect.h * s), top, bottom, blend_mode)
+            }
             .CircleFill { center, radius, color } => {
                 fill_circle(mut pixels, stride_px, clip, to_screen(cam, center), radius * cam_scale(cam), color, blend_mode)
             }
             .CircleLines { center, radius, thickness, color } => {
                 stroke_circle(mut pixels, stride_px, clip, to_screen(cam, center), radius * cam_scale(cam), thickness * cam_scale(cam), color, blend_mode)
+            }
+            .EllipseFill { center, rx, ry, color } => {
+                let s = cam_scale(cam)
+                fill_ellipse(mut pixels, stride_px, clip, to_screen(cam, center), rx * s, ry * s, color, blend_mode)
             }
             .TriangleFill { a, b, c, color } => {
                 fill_triangle(mut pixels, stride_px, clip, to_screen(cam, a), to_screen(cam, b), to_screen(cam, c), color, blend_mode)
