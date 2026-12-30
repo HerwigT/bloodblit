@@ -1,0 +1,168 @@
+/// Zero-FFI 2D particle system with burst/cone emitters and in-place compaction.
+namespace bloodblit
+
+@derive(Eq, Copy, Show)
+pub enum ParticleShape {
+    Square
+    Circle
+}
+
+@derive(Copy)
+pub struct Particle {
+    pub pos: Vec2 = Vec2.ZERO
+    pub vel: Vec2 = Vec2.ZERO
+    pub accel: Vec2 = Vec2.ZERO
+    pub life: f32 = 0.0
+    pub max_life: f32 = 0.5
+    pub size: f32 = 4.0
+    pub end_size: f32 = 0.0
+    pub color: Color = WHITE
+    pub end_color: Color = BLANK
+    pub shape: ParticleShape = .Square
+}
+
+pub struct ParticleSystem {
+    pub particles: Vec<Particle> = []
+    pub max_particles: u64 = 256u64
+}
+
+pub fn ParticleSystem.new(max_particles: u64) -> ParticleSystem {
+    ParticleSystem {
+        particles: std.Vec.with_capacity<Particle>(max_particles)
+        max_particles
+    }
+}
+
+pub fn ParticleSystem.clear(mut ps: ParticleSystem) {
+    ps.particles.clear()
+}
+
+pub fn ParticleSystem.len(ps: ParticleSystem) -> u64 {
+    ps.particles.len()
+}
+
+pub fn ParticleSystem.emit(mut ps: ParticleSystem, p: Particle) {
+    if p.life <= 0.0 || ps.particles.len() >= ps.max_particles { return }
+    ps.particles.push(p)
+}
+
+pub fn ParticleSystem.emit_burst(
+    mut ps: ParticleSystem,
+    mut rng: Rng,
+    center: Vec2,
+    count: u32,
+    min_speed: f32,
+    max_speed: f32,
+    min_life: f32,
+    max_life: f32,
+    start_size: f32,
+    end_size: f32,
+    accel: Vec2,
+    start_color: Color,
+    end_color: Color,
+    shape: ParticleShape,
+) {
+    for _ in 0u32..count {
+        if ps.particles.len() >= ps.max_particles { break }
+        let angle = rng.range_f32(0.0, TAU)
+        let speed = rng.range_f32(min_speed, max_speed)
+        let life = rng.range_f32(min_life, max_life)
+        let vel = Vec2.new(std.f32.cos(angle) * speed, std.f32.sin(angle) * speed)
+        ps.emit(Particle {
+            pos: center
+            vel
+            accel
+            life
+            max_life: life
+            size: start_size
+            end_size
+            color: start_color
+            end_color
+            shape
+        })
+    }
+}
+
+pub fn ParticleSystem.emit_cone(
+    mut ps: ParticleSystem,
+    mut rng: Rng,
+    origin: Vec2,
+    dir_rad: f32,
+    spread_rad: f32,
+    count: u32,
+    min_speed: f32,
+    max_speed: f32,
+    min_life: f32,
+    max_life: f32,
+    start_size: f32,
+    end_size: f32,
+    accel: Vec2,
+    start_color: Color,
+    end_color: Color,
+    shape: ParticleShape,
+) {
+    let half_spread = max_f32(0.0, spread_rad * 0.5)
+    for _ in 0u32..count {
+        if ps.particles.len() >= ps.max_particles { break }
+        let angle = dir_rad + rng.range_f32(-half_spread, half_spread)
+        let speed = rng.range_f32(min_speed, max_speed)
+        let life = rng.range_f32(min_life, max_life)
+        let vel = Vec2.new(std.f32.cos(angle) * speed, std.f32.sin(angle) * speed)
+        ps.emit(Particle {
+            pos: origin
+            vel
+            accel
+            life
+            max_life: life
+            size: start_size
+            end_size
+            color: start_color
+            end_color
+            shape
+        })
+    }
+}
+
+pub fn ParticleSystem.update(mut ps: ParticleSystem, dt: f32) {
+    if dt <= 0.0 { return }
+    let write: u64 = 0u64
+    let n = ps.particles.len()
+    for read in 0u64..n {
+        let p = ps.particles[read]
+        p.vel = p.vel.add(p.accel.scale(dt))
+        p.pos = p.pos.add(p.vel.scale(dt))
+        p.life = p.life - dt
+        if p.life > 0.0 {
+            ps.particles[write] = p
+            write += 1u64
+        }
+    }
+    ps.particles.truncate(write)
+}
+
+pub fn ParticleSystem.draw(ps: ParticleSystem, mut dl: DrawList) {
+    for i in 0u64..ps.particles.len() {
+        let p = ps.particles[i]
+        if p.life > 0.0 {
+            let ratio = if p.max_life > 0.00001 {
+                clamp_f32(p.life / p.max_life, 0.0, 1.0)
+            } else {
+                0.0
+            }
+            let t = 1.0 - ratio
+            let sz = lerp_f32(p.size, p.end_size, t)
+            let col = Color.lerp(p.color, p.end_color, t)
+            if sz > 0.0 && col.a > 0u8 {
+                match p.shape {
+                    .Square => {
+                        let half = sz * 0.5
+                        dl.draw_rect(p.pos.x - half, p.pos.y - half, sz, sz, col)
+                    }
+                    .Circle => {
+                        dl.draw_circle_v(p.pos, sz * 0.5, col)
+                    }
+                }
+            }
+        }
+    }
+}

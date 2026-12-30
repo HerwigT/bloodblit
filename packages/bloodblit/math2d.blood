@@ -48,6 +48,50 @@ pub fn approach_f32(current: f32, target: f32, max_delta: f32) -> f32 {
     }
 }
 
+/// Hermite smoothstep interpolation between `edge0` and `edge1`.
+pub fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let span = edge1 - edge0
+    if std.f32.abs(span) < 0.0000001 {
+        return if x < edge0 { 0.0 } else { 1.0 }
+    }
+    let t = clamp_f32((x - edge0) / span, 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Quadratic ease-out (`t` clamped to `[0.0, 1.0]`).
+pub fn ease_out_quad(t: f32) -> f32 {
+    let k = clamp_f32(t, 0.0, 1.0)
+    let inv = 1.0 - k
+    1.0 - inv * inv
+}
+
+/// Quadratic ease-in-out (`t` clamped to `[0.0, 1.0]`).
+pub fn ease_in_out_quad(t: f32) -> f32 {
+    let k = clamp_f32(t, 0.0, 1.0)
+    if k < 0.5 {
+        2.0 * k * k
+    } else {
+        let u = -2.0 * k + 2.0
+        1.0 - (u * u) * 0.5
+    }
+}
+
+/// Cubic ease-out (`t` clamped to `[0.0, 1.0]`).
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let k = clamp_f32(t, 0.0, 1.0)
+    let inv = 1.0 - k
+    1.0 - inv * inv * inv
+}
+
+/// Back ease-out with slight overshoot (`t` clamped to `[0.0, 1.0]`).
+pub fn ease_out_back(t: f32) -> f32 {
+    let k = clamp_f32(t, 0.0, 1.0)
+    let c1: f32 = 1.70158
+    let c3: f32 = c1 + 1.0
+    let u = k - 1.0
+    1.0 + c3 * u * u * u + c1 * u * u
+}
+
 /// A 2D single-precision vector (`+X` right, `+Y` down in screen space).
 @repr(C)
 @derive(Eq, Copy, Show)
@@ -96,6 +140,18 @@ pub fn Vec2.clamp_len(a: Vec2, max_len: f32) -> Vec2 {
         a.scale(max_len / std.f32.sqrt(lsq))
     } else {
         a
+    }
+}
+
+/// Moves `current` toward `target` by at most `max_delta`.
+pub fn Vec2.approach(current: Vec2, target: Vec2, max_delta: f32) -> Vec2 {
+    if max_delta <= 0.0 { return current }
+    let delta = target.sub(current)
+    let d = delta.len()
+    if d <= max_delta {
+        target
+    } else {
+        current.add(delta.scale(max_delta / d))
     }
 }
 

@@ -11,8 +11,10 @@ pub enum DrawCmd {
     RectLines { rect: Rect, thickness: f32, color: Color }
     RectRounded { rect: Rect, radius: f32, color: Color }
     RectPro { rect: Rect, origin: Vec2, rotation_deg: f32, color: Color }
+    RectGradientV { rect: Rect, top: Color, bottom: Color }
     CircleFill { center: Vec2, radius: f32, color: Color }
     CircleLines { center: Vec2, radius: f32, thickness: f32, color: Color }
+    EllipseFill { center: Vec2, rx: f32, ry: f32, color: Color }
     TriangleFill { a: Vec2, b: Vec2, c: Vec2, color: Color }
     TriangleLines { a: Vec2, b: Vec2, c: Vec2, thickness: f32, color: Color }
     PolyFill { center: Vec2, sides: u32, radius: f32, rotation_deg: f32, color: Color }
@@ -81,6 +83,10 @@ pub fn DrawList.draw_rect_pro(mut dl: DrawList, rect: Rect, origin: Vec2, rotati
     dl.cmds.push(.RectPro { rect, origin, rotation_deg, color })
 }
 
+pub fn DrawList.draw_rect_gradient_v(mut dl: DrawList, rect: Rect, top: Color, bottom: Color) {
+    dl.cmds.push(.RectGradientV { rect, top, bottom })
+}
+
 pub fn DrawList.draw_circle(mut dl: DrawList, cx: f32, cy: f32, radius: f32, color: Color) {
     dl.cmds.push(.CircleFill { center: Vec2.new(cx, cy), radius, color })
 }
@@ -91,6 +97,14 @@ pub fn DrawList.draw_circle_v(mut dl: DrawList, center: Vec2, radius: f32, color
 
 pub fn DrawList.draw_circle_lines(mut dl: DrawList, center: Vec2, radius: f32, thickness: f32, color: Color) {
     dl.cmds.push(.CircleLines { center, radius, thickness, color })
+}
+
+pub fn DrawList.draw_ellipse(mut dl: DrawList, cx: f32, cy: f32, rx: f32, ry: f32, color: Color) {
+    dl.cmds.push(.EllipseFill { center: Vec2.new(cx, cy), rx, ry, color })
+}
+
+pub fn DrawList.draw_ellipse_v(mut dl: DrawList, center: Vec2, rx: f32, ry: f32, color: Color) {
+    dl.cmds.push(.EllipseFill { center, rx, ry, color })
 }
 
 pub fn DrawList.draw_triangle(mut dl: DrawList, a: Vec2, b: Vec2, c: Vec2, color: Color) {
