@@ -6,7 +6,7 @@ Package {
     caps: []
     deps: [
         Dep { name: "bloodblit" }
-        Dep { name: "bloodblit_desktop" }
+        Dep { name: "bloodblit.desktop" }
         Dep { name: "brickout" }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
     ]

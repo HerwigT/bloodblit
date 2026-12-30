@@ -5,10 +5,11 @@ priv fn approx(a: f32, b: f32, eps: f32) -> bool {
     std.f32.abs(a - b) <= eps
 }
 
-test "Color hex, fade, tint, and alpha blending" {
+test "Color hex, fade, tint, ABGR packing, and BlendMode blending" {
     let c = bloodblit.Color.from_hex(0xB91C1Cu32)
     assert c == bloodblit.BLOOD
     assert c.to_u32_rgba() == 0xB91C1CFFu32
+    assert bloodblit.Color.from_u32_abgr(c.to_u32_abgr()) == c
 
     let faded = c.fade(0.5)
     assert faded.r == 185u8
@@ -22,6 +23,18 @@ test "Color hex, fade, tint, and alpha blending" {
     assert blended.r > 110u8
     assert blended.b > 110u8
     assert blended.a == 255u8
+
+    let dst = bloodblit.Color.rgba(100u8, 100u8, 100u8, 255u8).to_u32_abgr()
+    let add_out = bloodblit.Color.from_u32_abgr(bloodblit.blend_packed(bloodblit.Color.rgba(200u8, 50u8, 0u8, 255u8), dst, .Additive))
+    assert add_out.r == 255u8
+    assert add_out.g == 150u8
+
+    let mul_out = bloodblit.Color.from_u32_abgr(bloodblit.blend_packed(bloodblit.Color.rgba(255u8, 0u8, 128u8, 255u8), dst, .Multiply))
+    assert mul_out.r > 95u8
+    assert mul_out.g == 0u8
+
+    let rep_out = bloodblit.Color.from_u32_abgr(bloodblit.blend_packed(bloodblit.BLANK, dst, .Replace))
+    assert rep_out == bloodblit.BLANK
 }
 
 test "Vec2, Rect, and Camera2D math round-trip" {
@@ -86,27 +99,47 @@ test "2D collision checks" {
     }
 }
 
-test "Input key and mouse edge transitions" {
+test "Input keys, mouse_moved, blur clear, text queue, and gamepad edges" {
     let inp = bloodblit.Input.new()
+    assert !inp.mouse_moved()
+    assert !inp.has_mouse_pos()
+    assert bloodblit.Key.from_id(bloodblit.Key.to_index(.Space).to_u32()) == .Space
+    assert bloodblit.Key.from_id(bloodblit.Key.to_index(.Slash).to_u32()) == .Slash
+
     inp.set_key(.Space, true)
+    inp.set_key(.Comma, true)
+    inp.push_char(66u32)
     inp.set_mouse_pos(bloodblit.Vec2.new(100.0, 50.0))
     inp.set_mouse_button(.Left, true)
     inp.add_mouse_wheel(1.5)
+    inp.set_gamepad(true, bloodblit.GamepadButton.South.bit(), 0.75, 0.0, 0.0, 0.0)
     assert inp.is_key_down(.Space)
-    assert inp.is_key_pressed(.Space)
+    assert inp.is_key_pressed(.Comma)
+    assert inp.char_count() == 1u32
+    assert inp.char_at(0u32) == 66u32
+    assert inp.mouse_moved()
+    assert inp.has_mouse_pos()
     assert inp.is_mouse_pressed(.Left)
+    assert inp.is_gamepad_pressed(.South)
+    assert approx(inp.gamepad_axis(0u32), 0.75, 0.001)
     assert approx(inp.mouse_wheel(), 1.5, 0.001)
 
     inp.begin_frame()
     assert inp.is_key_down(.Space)
     assert !inp.is_key_pressed(.Space)
+    assert !inp.mouse_moved()
+    assert inp.char_count() == 0u32
     assert approx(inp.mouse_wheel(), 0.0, 0.001)
+    assert !inp.is_gamepad_pressed(.South)
+    assert inp.is_gamepad_down(.South)
 
-    inp.set_key(.Space, false)
     inp.set_mouse_pos(bloodblit.Vec2.new(120.0, 40.0))
-    assert inp.is_key_released(.Space)
     assert approx(inp.mouse_delta().x, 20.0, 0.001)
     assert approx(inp.mouse_delta().y, -10.0, 0.001)
+
+    inp.clear_held()
+    assert inp.is_key_released(.Space)
+    assert inp.is_gamepad_released(.South)
 }
 
 test "FixedStep accumulator and deterministic Rng" {
@@ -126,6 +159,57 @@ test "FixedStep accumulator and deterministic Rng" {
     }
 }
 
+test "Image.from_rgba fails cleanly, ASCII art, and pure-Blood PPM decode" {
+    let bad: Vec<u8> = [1u8, 2u8, 3u8]
+    let res = try {
+        let _ = bloodblit.Image.from_rgba(2u32, 2u32, move bad)?
+        false
+    } catch {
+        .BufferLengthMismatch => true
+        _ => false
+    }
+    assert res
+
+    let sprite = bloodblit.Image.from_ascii_art(2u32, 2u32, "X.\n.X") { ch =>
+        if ch == 88u8 { bloodblit.BLOOD } else { bloodblit.BLANK }
+    }
+    assert sprite.get_pixel(0u32, 0u32) == bloodblit.BLOOD
+    assert sprite.get_pixel(1u32, 0u32) == bloodblit.BLANK
+    assert sprite.get_pixel(1u32, 1u32) == bloodblit.BLOOD
+
+    let ppm = sprite.to_ppm_bytes()
+    let decoded = bloodblit.Image.decode(ppm.view_of())?
+    assert decoded.width == 2u32
+    assert decoded.height == 2u32
+    assert decoded.get_pixel(0u32, 0u32) == bloodblit.BLOOD
+}
+
+test "SpriteSheet, SpriteAnim, and Tilemap" {
+    let sheet = bloodblit.SpriteSheet.new(bloodblit.TextureId { raw: 1u32 }, 64u32, 32u32, 16u32, 16u32)
+    assert sheet.cols == 4u32
+    assert sheet.rows == 2u32
+    assert sheet.frame_count() == 8u32
+    let r = sheet.frame_rect(5u32)
+    assert approx(r.x, 16.0, 0.01)
+    assert approx(r.y, 16.0, 0.01)
+
+    let anim = bloodblit.SpriteAnim.new(2u32, 3u32, 10.0, false)
+    assert anim.current_frame() == 2u32
+    anim.update(0.15)
+    assert anim.current_frame() == 3u32
+    anim.update(1.0)
+    assert anim.finished
+    assert anim.current_frame() == 4u32
+
+    let map = bloodblit.Tilemap.new(4u32, 4u32, 16u32, 16u32)
+    map.set(2i32, 1i32, 3i32)
+    assert map.get(2i32, 1i32) == 3i32
+    assert map.get(0i32, 0i32) == -1i32
+    let (tx, ty) = map.world_to_tile(bloodblit.Vec2.ZERO, bloodblit.Vec2.new(35.0, 20.0))
+    assert tx == 2i32
+    assert ty == 1i32
+}
+
 test "Bitmap font measurement and glyph rows" {
     let sz = bloodblit.measure_text("BLOOD\n2D", 16.0)
     assert approx(sz.x, 80.0, 0.01)
@@ -134,9 +218,12 @@ test "Bitmap font measurement and glyph rows" {
     assert bloodblit.glyph_row(32u8, 0u32) == 0u8
 }
 
-test "SoftwareRenderer draws shapes, text, sprites, camera, and scissor" {
+test "SoftwareRenderer draws shapes, text, sprites, flip, blend, render_to_image, and hash" {
     let store = bloodblit.TextureStore.new()
-    let tex = store.add(bloodblit.Image.new(4u32, 4u32, bloodblit.GOLD))
+    let img = bloodblit.Image.new(4u32, 4u32, bloodblit.GOLD)
+    img.set_pixel(0u32, 0u32, bloodblit.BLUE)
+    let tex = store.add(move img)
+
     let list = bloodblit.DrawList.new(64u32, 48u32)
     list.clear(bloodblit.BLACK)
     list.draw_rect(4.0, 4.0, 10.0, 10.0, bloodblit.RED)
@@ -148,27 +235,73 @@ test "SoftwareRenderer draws shapes, text, sprites, camera, and scissor" {
         bloodblit.SKYBLUE,
     )
     list.draw_texture(tex, 4.0, 24.0, bloodblit.Vec2.new(4.0, 4.0), bloodblit.WHITE)
+    // Horizontally flipped sprite puts BLUE pixel on right edge
+    list.draw_texture_rec(tex, bloodblit.Rect.new(0.0, 0.0, -4.0, 4.0), bloodblit.Vec2.new(12.0, 24.0), bloodblit.WHITE)
     list.begin_scissor(bloodblit.Rect.new(0.0, 0.0, 10.0, 48.0))
     list.draw_rect(0.0, 36.0, 40.0, 6.0, bloodblit.PURPLE)
     list.end_scissor()
+    list.begin_blend_mode(.Additive)
+    list.draw_rect(4.0, 4.0, 4.0, 4.0, bloodblit.GREEN)
+    list.end_blend_mode()
     list.draw_text("HI", 24.0, 32.0, 8.0, bloodblit.WHITE)
 
     let fb = bloodblit.Framebuffer.new(64u32, 48u32)
     bloodblit.render(list, store, mut fb)
     assert fb.pixel_at(0u32, 0u32) == bloodblit.BLACK
-    assert fb.pixel_at(8u32, 8u32) == bloodblit.RED
+    assert fb.pixel_at(10u32, 10u32) == bloodblit.RED
+    assert fb.pixel_at(5u32, 5u32).r > 200u8
+    assert fb.pixel_at(5u32, 5u32).g > 200u8
     assert fb.pixel_at(30u32, 20u32) == bloodblit.GREEN
     assert fb.pixel_at(50u32, 8u32) == bloodblit.SKYBLUE
+    assert fb.pixel_at(4u32, 24u32) == bloodblit.BLUE
     assert fb.pixel_at(5u32, 25u32) == bloodblit.GOLD
+    assert fb.pixel_at(15u32, 24u32) == bloodblit.BLUE
     assert fb.pixel_at(5u32, 38u32) == bloodblit.PURPLE
     assert fb.pixel_at(20u32, 38u32) == bloodblit.BLACK
+
+    let target = bloodblit.Image.new(64u32, 48u32, bloodblit.BLACK)
+    bloodblit.render_to_image(list, store, mut target)
+    assert bloodblit.rgba_hash_fnv1a(target.as_bytes()) == fb.hash()
 }
 
-test "AudioMixer renders bounded non-silent stereo PCM" {
+test "Sound.from_wav decodes 16-bit PCM WAV, AudioMixer resamples, and AudioQueue batches" {
+    // Build a valid 44-byte header + 4 mono 16-bit samples at 22050 Hz
+    let wav: Vec<u8> = std.Vec.filled<u8>(52u64, 0u8)
+    let ws = wav.slice_mut(0u64, 52u64)
+    std.bytes.store_u32_le_slice(mut ws, 0u64, 0x4646_4952u32) // "RIFF"
+    std.bytes.store_u32_le_slice(mut ws, 4u64, 44u32)
+    std.bytes.store_u32_le_slice(mut ws, 8u64, 0x4556_4157u32) // "WAVE"
+    std.bytes.store_u32_le_slice(mut ws, 12u64, 0x2074_6D66u32) // "fmt "
+    std.bytes.store_u32_le_slice(mut ws, 16u64, 16u32)
+    std.bytes.store_u16_le_slice(mut ws, 20u64, 1u16) // PCM
+    std.bytes.store_u16_le_slice(mut ws, 22u64, 1u16) // mono
+    std.bytes.store_u32_le_slice(mut ws, 24u64, 22050u32)
+    std.bytes.store_u32_le_slice(mut ws, 28u64, 44100u32)
+    std.bytes.store_u16_le_slice(mut ws, 32u64, 2u16)
+    std.bytes.store_u16_le_slice(mut ws, 34u64, 16u16)
+    std.bytes.store_u32_le_slice(mut ws, 36u64, 0x6174_6164u32) // "data"
+    std.bytes.store_u32_le_slice(mut ws, 40u64, 8u32)
+    std.bytes.store_u16_le_slice(mut ws, 44u64, 16384u16) // +0.5
+    std.bytes.store_u16_le_slice(mut ws, 46u64, 49152u16) // -0.5
+
+    let decoded = bloodblit.Sound.from_wav(wav.view_of())?
+    assert decoded.sample_rate == 22050u32
+    assert decoded.samples.len() == 4u64
+    assert approx(decoded.samples[0], 0.5, 0.01)
+    assert approx(decoded.samples[1], -0.5, 0.01)
+
     let bank: Vec<bloodblit.Sound> = []
     bank.push(bloodblit.Sound.sfx_coin())
-    let mixer = bloodblit.AudioMixer.new()
-    mixer.play(0u32, 1.0, 1.0)
+    bank.push(bloodblit.Sound.sfx_hit())
+    let queue = bloodblit.AudioQueue.new()
+    queue.play(0u32, 0.8, 1.0)
+    queue.play(1u32, 0.8, 1.0)
+    assert queue.len() == 2u32
+
+    let mixer = bloodblit.AudioMixer.with_sample_rate(48000u32)
+    queue.flush_into(mut mixer)
+    assert queue.len() == 0u32
+
     let pcm: Vec<f32> = std.Vec.filled<f32>(512u64, 0.0)
     let out = pcm.slice_mut(0u64, 512u64)
     let frames = mixer.mix_stereo(bank.view_of(), mut out)

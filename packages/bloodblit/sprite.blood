@@ -1,0 +1,185 @@
+/// Sprite sheets, frame animation helpers, and culled 2D tilemaps.
+namespace bloodblit
+
+/// Uniform-grid sprite sheet metadata over a texture in `TextureStore`.
+@derive(Eq, Copy, Show)
+pub struct SpriteSheet {
+    pub texture: TextureId
+    pub tex_w: u32
+    pub tex_h: u32
+    pub frame_w: u32
+    pub frame_h: u32
+    pub cols: u32
+    pub rows: u32
+}
+
+pub fn SpriteSheet.new(texture: TextureId, tex_w: u32, tex_h: u32, frame_w: u32, frame_h: u32) -> SpriteSheet {
+    let fw = if frame_w == 0u32 { 1u32 } else { frame_w }
+    let fh = if frame_h == 0u32 { 1u32 } else { frame_h }
+    let cols = tex_w / fw
+    let rows = tex_h / fh
+    SpriteSheet { texture, tex_w, tex_h, frame_w: fw, frame_h: fh, cols, rows }
+}
+
+pub fn SpriteSheet.frame_count(s: SpriteSheet) -> u32 {
+    s.cols * s.rows
+}
+
+pub fn SpriteSheet.grid_rect(s: SpriteSheet, col: u32, row: u32) -> Rect {
+    Rect.new(
+        (col * s.frame_w).to_f32(),
+        (row * s.frame_h).to_f32(),
+        s.frame_w.to_f32(),
+        s.frame_h.to_f32(),
+    )
+}
+
+pub fn SpriteSheet.frame_rect(s: SpriteSheet, index: u32) -> Rect {
+    let count = s.frame_count()
+    if count == 0u32 {
+        return Rect.new(0.0, 0.0, 0.0, 0.0)
+    }
+    let idx = index % count
+    let col = idx % s.cols
+    let row = idx / s.cols
+    s.grid_rect(col, row)
+}
+
+/// Frame-rate-independent sprite animation state.
+@derive(Eq, Copy, Show)
+pub struct SpriteAnim {
+    pub start_frame: u32
+    pub frame_count: u32
+    pub fps: f32
+    pub looping: bool
+    pub elapsed: f32
+    pub finished: bool
+}
+
+pub fn SpriteAnim.new(start_frame: u32, frame_count: u32, fps: f32, looping: bool) -> SpriteAnim {
+    let safe_count = if frame_count == 0u32 { 1u32 } else { frame_count }
+    let safe_fps = if fps > 0.0 { fps } else { 1.0 }
+    SpriteAnim {
+        start_frame
+        frame_count: safe_count
+        fps: safe_fps
+        looping
+        elapsed: 0.0
+        finished: false
+    }
+}
+
+pub fn SpriteAnim.reset(mut self: SpriteAnim) {
+    self.elapsed = 0.0
+    self.finished = false
+}
+
+pub fn SpriteAnim.update(mut self: SpriteAnim, dt: f32) {
+    if self.finished || dt <= 0.0 || self.frame_count <= 1u32 { return }
+    let duration = self.frame_count.to_f32() / self.fps
+    self.elapsed = self.elapsed + dt
+    if self.looping {
+        while self.elapsed >= duration {
+            self.elapsed = self.elapsed - duration
+        }
+    } else if self.elapsed >= duration {
+        self.elapsed = duration
+        self.finished = true
+    }
+}
+
+pub fn SpriteAnim.current_frame(self: SpriteAnim) -> u32 {
+    if self.frame_count <= 1u32 {
+        return self.start_frame
+    }
+    let idx = (self.elapsed * self.fps).to_u32()
+    let clamped = if idx >= self.frame_count { self.frame_count - 1u32 } else { idx }
+    self.start_frame + clamped
+}
+
+/// Dense integer tilemap where `-1` denotes an empty cell and `>= 0` indexes a `SpriteSheet`.
+pub struct Tilemap {
+    pub cols: u32
+    pub rows: u32
+    pub tile_w: u32
+    pub tile_h: u32
+    pub tiles: Vec<i32>
+}
+
+pub fn Tilemap.new(cols: u32, rows: u32, tile_w: u32, tile_h: u32) -> Tilemap {
+    let count = cols.to_u64() * rows.to_u64()
+    let tiles: Vec<i32> = std.Vec.filled<i32>(count, -1i32)
+    Tilemap { cols, rows, tile_w, tile_h, tiles }
+}
+
+pub fn Tilemap.get(m: Tilemap, col: i32, row: i32) -> i32 {
+    if col < 0i32 || row < 0i32 || col.to_u32() >= m.cols || row.to_u32() >= m.rows {
+        return -1i32
+    }
+    let ix = row.to_u64() * m.cols.to_u64() + col.to_u64()
+    m.tiles[ix]
+}
+
+pub fn Tilemap.set(mut m: Tilemap, col: i32, row: i32, tile: i32) {
+    if col < 0i32 || row < 0i32 || col.to_u32() >= m.cols || row.to_u32() >= m.rows {
+        return
+    }
+    let ix = row.to_u64() * m.cols.to_u64() + col.to_u64()
+    m.tiles[ix] = tile
+}
+
+pub fn Tilemap.world_to_tile(m: Tilemap, origin: Vec2, world_pos: Vec2) -> (i32, i32) {
+    let tw = if m.tile_w == 0u32 { 1.0 } else { m.tile_w.to_f32() }
+    let th = if m.tile_h == 0u32 { 1.0 } else { m.tile_h.to_f32() }
+    let cx = std.f32.floor((world_pos.x - origin.x) / tw).to_i32()
+    let ry = std.f32.floor((world_pos.y - origin.y) / th).to_i32()
+    (cx, ry)
+}
+
+pub fn Tilemap.draw(m: Tilemap, sheet: SpriteSheet, origin: Vec2, tint: Color, mut dl: DrawList) {
+    let full = Rect.new(
+        origin.x,
+        origin.y,
+        (m.cols * m.tile_w).to_f32(),
+        (m.rows * m.tile_h).to_f32(),
+    )
+    m.draw_visible(sheet, origin, full, tint, mut dl)
+}
+
+/// Draws only the tiles overlapping `view_rect` (culling off-screen cells).
+pub fn Tilemap.draw_visible(
+    m: Tilemap,
+    sheet: SpriteSheet,
+    origin: Vec2,
+    view_rect: Rect,
+    tint: Color,
+    mut dl: DrawList,
+) {
+    if m.cols == 0u32 || m.rows == 0u32 || m.tile_w == 0u32 || m.tile_h == 0u32 { return }
+    let tw = m.tile_w.to_f32()
+    let th = m.tile_h.to_f32()
+    let c0_raw = std.f32.floor((view_rect.x - origin.x) / tw).to_i32()
+    let r0_raw = std.f32.floor((view_rect.y - origin.y) / th).to_i32()
+    let c1_raw = std.f32.ceil((view_rect.x + view_rect.w - origin.x) / tw).to_i32()
+    let r1_raw = std.f32.ceil((view_rect.y + view_rect.h - origin.y) / th).to_i32()
+    let max_c = m.cols.to_i32()
+    let max_r = m.rows.to_i32()
+    let c0 = if c0_raw > 0i32 { c0_raw } else { 0i32 }
+    let r0 = if r0_raw > 0i32 { r0_raw } else { 0i32 }
+    let c1 = if c1_raw < max_c { c1_raw } else { max_c }
+    let r1 = if r1_raw < max_r { r1_raw } else { max_r }
+    if c0 >= c1 || r0 >= r1 { return }
+
+    for r in r0..r1 {
+        let py = origin.y + r.to_f32() * th
+        for c in c0..c1 {
+            let tid = m.get(c, r)
+            if tid >= 0i32 {
+                let px = origin.x + c.to_f32() * tw
+                let src = sheet.frame_rect(tid.to_u32())
+                let dst = Rect.new(px, py, tw, th)
+                dl.draw_texture_pro(sheet.texture, src, dst, Vec2.ZERO, 0.0, tint)
+            }
+        }
+    }
+}

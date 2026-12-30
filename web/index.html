@@ -27,19 +27,32 @@
     .bar {
       display: flex;
       justify-content: space-between;
-      align-items: baseline;
+      align-items: center;
+      gap: 12px;
       font-size: 14px;
     }
     .brand { color: #ef4444; font-weight: 700; letter-spacing: 0.08em; }
+    .controls { display: flex; align-items: center; gap: 10px; }
     .meta { color: #9ca3af; font-size: 12px; }
+    button {
+      background: #232938;
+      color: #e5e7eb;
+      border: 1px solid #374151;
+      border-radius: 6px;
+      padding: 4px 10px;
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button:hover { background: #2f374a; }
     canvas {
       display: block;
       width: 640px;
       height: 480px;
       max-width: calc(100vw - 64px);
-      height: auto;
       aspect-ratio: 4 / 3;
       image-rendering: pixelated;
+      touch-action: none;
       border: 1px solid #374151;
       border-radius: 6px;
       background: #000;
@@ -51,19 +64,27 @@
   <main class="shell">
     <div class="bar">
       <span class="brand">BLOODBLIT // BRICKOUT</span>
-      <span class="meta" id="fps">-- fps</span>
+      <div class="controls">
+        <span class="meta" id="fps">-- fps</span>
+        <button id="fullscreen" type="button">Fullscreen</button>
+      </div>
     </div>
     <canvas id="game" width="640" height="480"></canvas>
-    <div class="hint">← / → or A / D or Mouse to move · Space to launch · R to restart</div>
+    <div class="hint">← / →, A / D, Mouse or Gamepad · Space to launch · R to restart</div>
   </main>
   <script type="module">
     import { startBloodblit } from './bloodblit.js'
     const fpsEl = document.getElementById('fps')
+    const fsBtn = document.getElementById('fullscreen')
     const canvas = document.getElementById('game')
     startBloodblit('./brickout.wasm', canvas, {
       width: 640,
       height: 480,
+      integerScale: true,
+      saveKey: 'bloodblit:brickout',
       onFps: (fps) => { fpsEl.textContent = `${fps} fps` },
+    }).then((app) => {
+      fsBtn.addEventListener('click', () => app.toggleFullscreen())
     }).catch((err) => {
       fpsEl.textContent = 'load error'
       console.error(err)

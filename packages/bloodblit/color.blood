@@ -133,3 +133,81 @@ pub fn Color.alpha_blend_over(src: Color, dst: Color) -> Color {
         a: clamp_byte_f32(out_a * 255.0)
     }
 }
+
+/// Blending modes supported by the software rasterizer.
+@derive(Eq, Copy, Show)
+pub enum BlendMode {
+    Alpha
+    Additive
+    Multiply
+    Replace
+}
+
+/// Packs `c` as little-endian RGBA bytes inside a `u32` (`[r, g, b, a]` in memory).
+pub fn Color.to_u32_abgr(c: Color) -> u32 {
+    c.r.to_u32() | (c.g.to_u32() << 8u32) | (c.b.to_u32() << 16u32) | (c.a.to_u32() << 24u32)
+}
+
+/// Unpacks a little-endian RGBA `u32` (`[r, g, b, a]` in memory) back to `Color`.
+pub fn Color.from_u32_abgr(packed: u32) -> Color {
+    Color {
+        r: (packed & 0xffu32).to_u8()
+        g: ((packed >> 8u32) & 0xffu32).to_u8()
+        b: ((packed >> 16u32) & 0xffu32).to_u8()
+        a: ((packed >> 24u32) & 0xffu32).to_u8()
+    }
+}
+
+/// Fast zero-division integer pixel blend returning a packed little-endian RGBA `u32`.
+pub fn blend_packed(src: Color, dst_abgr: u32, mode: BlendMode) -> u32 {
+    if mode is .Replace {
+        return src.to_u32_abgr()
+    }
+    if src.a == 0u8 {
+        return dst_abgr
+    }
+    let dst_r = dst_abgr & 0xffu32
+    let dst_g = (dst_abgr >> 8u32) & 0xffu32
+    let dst_b = (dst_abgr >> 16u32) & 0xffu32
+    let dst_a = (dst_abgr >> 24u32) & 0xffu32
+    let sa = src.a.to_u32()
+    let sa256 = sa + (sa >> 7u32)
+    match mode {
+        .Replace => src.to_u32_abgr()
+        .Alpha => {
+            if src.a == 255u8 {
+                return src.to_u32_abgr()
+            }
+            if dst_a == 255u32 {
+                let inv = 256u32 - sa256
+                let r = (src.r.to_u32() * sa256 + dst_r * inv) >> 8u32
+                let g = (src.g.to_u32() * sa256 + dst_g * inv) >> 8u32
+                let b = (src.b.to_u32() * sa256 + dst_b * inv) >> 8u32
+                r | (g << 8u32) | (b << 16u32) | 0xff00_0000u32
+            } else {
+                Color.alpha_blend_over(src, Color.from_u32_abgr(dst_abgr)).to_u32_abgr()
+            }
+        }
+        .Additive => {
+            let sr = (src.r.to_u32() * sa256) >> 8u32
+            let sg = (src.g.to_u32() * sa256) >> 8u32
+            let sb = (src.b.to_u32() * sa256) >> 8u32
+            let r = if dst_r + sr > 255u32 { 255u32 } else { dst_r + sr }
+            let g = if dst_g + sg > 255u32 { 255u32 } else { dst_g + sg }
+            let b = if dst_b + sb > 255u32 { 255u32 } else { dst_b + sb }
+            let a = if dst_a > sa { dst_a } else { sa }
+            r | (g << 8u32) | (b << 16u32) | (a << 24u32)
+        }
+        .Multiply => {
+            let inv = 256u32 - sa256
+            let mr = (src.r.to_u32() * dst_r + 127u32) / 255u32
+            let mg = (src.g.to_u32() * dst_g + 127u32) / 255u32
+            let mb = (src.b.to_u32() * dst_b + 127u32) / 255u32
+            let r = (mr * sa256 + dst_r * inv) >> 8u32
+            let g = (mg * sa256 + dst_g * inv) >> 8u32
+            let b = (mb * sa256 + dst_b * inv) >> 8u32
+            let a = if dst_a > sa { dst_a } else { sa }
+            r | (g << 8u32) | (b << 16u32) | (a << 24u32)
+        }
+    }
+}

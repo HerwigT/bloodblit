@@ -21,6 +21,10 @@ const audioFrames = 512
 const audioLen = audioFrames * 2 // stereo interleaved f32
 const audioBytes = audioLen * 4
 
+// Stable bloodblit.Key.to_index IDs (matching web/bloodblit.js CODE_TO_KEY_ID)
+const KEY_RIGHT = 37
+const KEY_SPACE = 40
+
 const handle = e.bb_create(width, height)
 if (!handle || handle === 0n) {
   throw new Error(`bb_create(${width}, ${height}) returned invalid handle: ${handle}`)
@@ -31,19 +35,40 @@ if (!rgbaPtr) throw new Error('blood_alloc failed for RGBA buffer')
 const audioPtr = e.blood_alloc(audioBytes, 16) >>> 0
 if (!audioPtr) throw new Error('blood_alloc failed for audio buffer')
 
-// Press Space (code 32 / DOM code Space -> mapped index 41 in our JS host, or pass key enum tag)
-// Check bb_key(handle, domKeyCode, down)
-e.bb_key(handle, 32, 1) // Space down (launch ball)
-e.bb_step(handle, 1 / 60, rgbaPtr, rgbaLen)
-e.bb_key(handle, 32, 0) // Space up
+if (typeof e.bb_set_sample_rate === 'function') {
+  e.bb_set_sample_rate(handle, 48000)
+}
+if (typeof e.bb_load === 'function') {
+  const saveBytes = new Uint8Array([0x2c, 0x01, 0x00, 0x00]) // high_score = 300
+  const lp = e.blood_alloc(saveBytes.length, 16) >>> 0
+  if (lp) {
+    new Uint8Array(e.memory.buffer, lp, saveBytes.length).set(saveBytes)
+    e.bb_load(handle, lp, saveBytes.length)
+    e.blood_free(lp, saveBytes.length)
+  }
+}
 
-// Move paddle right and step several frames
-e.bb_key(handle, 39, 1) // ArrowRight down
+// Press Space to launch ball and ArrowRight to move paddle right
+e.bb_key(handle, KEY_SPACE, 1)
+e.bb_step(handle, 1 / 60, rgbaPtr, rgbaLen)
+e.bb_key(handle, KEY_SPACE, 0)
+
+e.bb_key(handle, KEY_RIGHT, 1)
 for (let i = 0; i < 12; i++) {
   const ok = e.bb_step(handle, 1 / 60, rgbaPtr, rgbaLen)
   if (!ok) throw new Error(`bb_step returned 0 on frame ${i + 1}`)
 }
-e.bb_key(handle, 39, 0)
+if (typeof e.bb_blur === 'function') {
+  e.bb_blur(handle)
+} else {
+  e.bb_key(handle, KEY_RIGHT, 0)
+}
+
+if (typeof e.bb_gamepad === 'function') {
+  e.bb_gamepad(handle, 1, 0, 0.5, 0, 0, 0)
+  e.bb_step(handle, 1 / 60, rgbaPtr, rgbaLen)
+  e.bb_gamepad(handle, 0, 0, 0, 0, 0, 0)
+}
 
 const rgba = new Uint8Array(e.memory.buffer, rgbaPtr, rgbaLen)
 const colorSet = new Set()
@@ -71,6 +96,14 @@ const pcm = new Float32Array(e.memory.buffer, audioPtr, audioLen)
 for (let i = 0; i < pcm.length; i++) {
   if (!Number.isFinite(pcm[i]) || pcm[i] < -1.01 || pcm[i] > 1.01) {
     throw new Error(`Invalid audio sample at ${i}: ${pcm[i]}`)
+  }
+}
+
+if (typeof e.bb_save === 'function') {
+  const sp = e.blood_alloc(64, 16) >>> 0
+  if (sp) {
+    e.bb_save(handle, sp, 64)
+    e.blood_free(sp, 64)
   }
 }
 

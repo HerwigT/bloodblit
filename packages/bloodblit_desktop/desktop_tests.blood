@@ -36,6 +36,22 @@ test "apply_host_event drives Input and detects quit" {
     assert !bloodblit.desktop.apply_host_event(quit_ev, mut inp)
 }
 
+test "apply_host_event clears held keys on EV_BLUR and records EV_TEXT" {
+    let inp = bloodblit.Input.new()
+    let key_down = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0u32, a: 63235i32, b: 0i32, t_ns: 0u64 }
+    assert bloodblit.desktop.apply_host_event(key_down, mut inp)
+    assert inp.is_key_down(.Right)
+
+    let blur_ev = ui.engine.HostEvent { kind: ui.engine.EV_BLUR, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 }
+    assert bloodblit.desktop.apply_host_event(blur_ev, mut inp)
+    assert !inp.is_key_down(.Right)
+
+    let text_ev = ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0u32, a: 65i32, b: 0i32, t_ns: 0u64 }
+    assert bloodblit.desktop.apply_host_event(text_ev, mut inp)
+    assert inp.char_count() == 1u32
+    assert inp.char_at(0u32) == 65u32
+}
+
 test "headless ui.Window accepts image update and closes" {
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let fb = bloodblit.Framebuffer.new(16u32, 16u32)

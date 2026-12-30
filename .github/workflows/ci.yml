@@ -1,6 +1,9 @@
 name: CI
 
-on: [push, pull_request]
+# Paused: automatic CI triggers disabled while no free GitHub Actions runners are available.
+# Trigger manually via Actions -> CI -> Run workflow once runners are available.
+on:
+  workflow_dispatch:
 
 env:
   BLOOD_VERSION: "0.0.28"

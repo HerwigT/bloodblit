@@ -1,4 +1,5 @@
-/// Pure-Blood RGBA8 software rasterizer (`Framebuffer` + `render`).
+/// Pure-Blood RGBA8 software rasterizer (`Framebuffer`, `render_into`, `render`, `render_to_image`).
+/// Uses packed `u32`/`u64` span fills, precomputed affine texture bases, and zero-copy slice output.
 /// Runs identically on macOS, Linux, headless tests, and WebAssembly (`wasm32`).
 namespace bloodblit
 
@@ -23,27 +24,49 @@ pub fn Framebuffer.resize(mut fb: Framebuffer, width: u32, height: u32) {
     fb.pixels = std.Vec.filled<u8>(len, 0u8)
 }
 
-pub fn Framebuffer.pixel_at(fb: Framebuffer, x: u32, y: u32) -> Color {
-    if x >= fb.width || y >= fb.height { return BLANK }
-    let base = (y.to_u64() * fb.width.to_u64() + x.to_u64()) * 4u64
-    Color {
-        r: fb.pixels[base]
-        g: fb.pixels[base + 1u64]
-        b: fb.pixels[base + 2u64]
-        a: fb.pixels[base + 3u64]
+/// Reads the pixel at `(x, y)` from a raw tightly packed RGBA8 slice.
+pub fn rgba_pixel_at(pixels: [u8], width: u32, height: u32, x: u32, y: u32) -> Color {
+    if x >= width || y >= height { return BLANK }
+    let base = (y.to_u64() * width.to_u64() + x.to_u64()) * 4u64
+    if base + 4u64 > pixels.len() { return BLANK }
+    Color.from_u32_abgr(std.bytes.load_u32_le(pixels, base))
+}
+
+/// Deterministic 64-bit FNV-1a hash over raw RGBA8 bytes for visual regression testing.
+pub fn rgba_hash_fnv1a(pixels: [u8]) -> u64 {
+    let h: u64 = 0xcbf2_9ce4_8422_2325u64
+    let prime: u64 = 0x0000_0100_0000_01b3u64
+    for i in 0u64..pixels.len() {
+        h = (h ^ pixels[i].to_u64()).wrapping_mul(prime)
     }
+    h
+}
+
+pub fn Framebuffer.pixel_at(fb: Framebuffer, x: u32, y: u32) -> Color {
+    rgba_pixel_at(fb.pixels.view_of(), fb.width, fb.height, x, y)
+}
+
+pub fn Framebuffer.hash(fb: Framebuffer) -> u64 {
+    rgba_hash_fnv1a(fb.pixels.view_of())
 }
 
 pub fn Framebuffer.as_bytes(fb: Framebuffer) -> [u8] {
     fb.pixels.view_of()
 }
 
-/// Copies the framebuffer's RGBA8 bytes into a caller-supplied slice (e.g. Wasm canvas buffer).
+/// Copies the framebuffer's RGBA8 bytes into a caller-supplied slice in 8-byte chunks.
 /// Returns the number of bytes written.
 pub fn Framebuffer.copy_into(fb: Framebuffer, mut out: [u8]) -> u64 {
     let n = if fb.pixels.len() < out.len() { fb.pixels.len() } else { out.len() }
-    for i in 0u64..n {
-        out[i] = fb.pixels[i]
+    let src = fb.pixels.view_of()
+    let words = n / 8u64
+    for i in 0u64..words {
+        let off = i * 8u64
+        std.bytes.store_u64_le_slice(mut out, off, std.bytes.load_u64_le(src, off))
+    }
+    let rem = words * 8u64
+    for i in rem..n {
+        out[i] = src[i]
     }
     n
 }
@@ -56,9 +79,9 @@ priv struct ClipBounds {
     y1: i32
 }
 
-priv fn active_clip(fb: Framebuffer, scissor: Option<Rect>) -> ClipBounds {
-    let fw = fb.width.to_i32()
-    let fh = fb.height.to_i32()
+priv fn active_clip(width: u32, height: u32, scissor: Option<Rect>) -> ClipBounds {
+    let fw = width.to_i32()
+    let fh = height.to_i32()
     match scissor {
         .None => ClipBounds { x0: 0i32, y0: 0i32, x1: fw, y1: fh }
         .Some(r) => {
@@ -76,6 +99,10 @@ priv fn active_clip(fb: Framebuffer, scissor: Option<Rect>) -> ClipBounds {
     }
 }
 
+priv fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
 priv fn to_screen(cam: Option<Camera2D>, p: Vec2) -> Vec2 {
     match cam {
         .Some(c) => c.world_to_screen(p)
@@ -90,55 +117,69 @@ priv fn cam_scale(cam: Option<Camera2D>) -> f32 {
     }
 }
 
-priv fn blend_pixel(mut fb: Framebuffer, x: i32, y: i32, clip: ClipBounds, src: Color) {
-    if x < clip.x0 || x >= clip.x1 || y < clip.y0 || y >= clip.y1 || src.a == 0u8 { return }
-    let base = (y.to_u64() * fb.width.to_u64() + x.to_u64()) * 4u64
-    if src.a == 255u8 {
-        fb.pixels[base] = src.r
-        fb.pixels[base + 1u64] = src.g
-        fb.pixels[base + 2u64] = src.b
-        fb.pixels[base + 3u64] = 255u8
-    } else {
-        let dst = Color {
-            r: fb.pixels[base]
-            g: fb.pixels[base + 1u64]
-            b: fb.pixels[base + 2u64]
-            a: fb.pixels[base + 3u64]
+priv fn clear_rgba(mut pixels: [u8], width: u32, height: u32, color: Color) {
+    let count = width.to_u64() * height.to_u64()
+    let px = color.to_u32_abgr()
+    let px2: u64 = px.to_u64() | (px.to_u64() << 32u64)
+    let pairs = count / 2u64
+    for i in 0u64..pairs {
+        std.bytes.store_u64_le_slice(mut pixels, i * 8u64, px2)
+    }
+    if count % 2u64 != 0u64 {
+        std.bytes.store_u32_le_slice(mut pixels, (count - 1u64) * 4u64, px)
+    }
+}
+
+/// Writes a pre-clipped horizontal span `[x0, x1)` on row `y`.
+priv fn fill_span(
+    mut pixels: [u8],
+    stride_px: u64,
+    y: i32,
+    x0: i32,
+    x1: i32,
+    color: Color,
+    mode: BlendMode,
+) {
+    if x0 >= x1 { return }
+    let base_off = (y.to_u64() * stride_px + x0.to_u64()) * 4u64
+    let span = (x1 - x0).to_u64()
+    let is_opaque = (color.a == 255u8 && (mode is .Alpha)) || (mode is .Replace)
+    if is_opaque {
+        let px = color.to_u32_abgr()
+        let px2: u64 = px.to_u64() | (px.to_u64() << 32u64)
+        let pairs = span / 2u64
+        for i in 0u64..pairs {
+            std.bytes.store_u64_le_slice(mut pixels, base_off + i * 8u64, px2)
         }
-        let out = Color.alpha_blend_over(src, dst)
-        fb.pixels[base] = out.r
-        fb.pixels[base + 1u64] = out.g
-        fb.pixels[base + 2u64] = out.b
-        fb.pixels[base + 3u64] = out.a
+        if span % 2u64 != 0u64 {
+            std.bytes.store_u32_le_slice(mut pixels, base_off + (span - 1u64) * 4u64, px)
+        }
+    } else if color.a > 0u8 {
+        for i in 0u64..span {
+            let off = base_off + i * 4u64
+            let dst = std.bytes.load_u32_le(pixels, off)
+            std.bytes.store_u32_le_slice(mut pixels, off, blend_packed(color, dst, mode))
+        }
     }
 }
 
-priv fn clear_fb(mut fb: Framebuffer, color: Color) {
-    let count = fb.width.to_u64() * fb.height.to_u64()
-    for i in 0u64..count {
-        let base = i * 4u64
-        fb.pixels[base] = color.r
-        fb.pixels[base + 1u64] = color.g
-        fb.pixels[base + 2u64] = color.b
-        fb.pixels[base + 3u64] = color.a
-    }
-}
-
-priv fn fill_axis_rect(mut fb: Framebuffer, clip: ClipBounds, rect: Rect, color: Color) {
-    if rect.w <= 0.0 || rect.h <= 0.0 || color.a == 0u8 { return }
-    let x0 = std.f32.floor(rect.x).to_i32()
-    let y0 = std.f32.floor(rect.y).to_i32()
-    let x1 = std.f32.ceil(rect.x + rect.w).to_i32()
-    let y1 = std.f32.ceil(rect.y + rect.h).to_i32()
-    let cx0 = if x0 > clip.x0 { x0 } else { clip.x0 }
-    let cy0 = if y0 > clip.y0 { y0 } else { clip.y0 }
-    let cx1 = if x1 < clip.x1 { x1 } else { clip.x1 }
-    let cy1 = if y1 < clip.y1 { y1 } else { clip.y1 }
+priv fn fill_axis_rect(
+    mut pixels: [u8],
+    stride_px: u64,
+    clip: ClipBounds,
+    rect: Rect,
+    color: Color,
+    mode: BlendMode,
+) {
+    if rect.w <= 0.0 || rect.h <= 0.0 { return }
+    if color.a == 0u8 && !(mode is .Replace) { return }
+    let cx0 = clamp_i32(std.f32.floor(rect.x).to_i32(), clip.x0, clip.x1)
+    let cy0 = clamp_i32(std.f32.floor(rect.y).to_i32(), clip.y0, clip.y1)
+    let cx1 = clamp_i32(std.f32.ceil(rect.x + rect.w).to_i32(), clip.x0, clip.x1)
+    let cy1 = clamp_i32(std.f32.ceil(rect.y + rect.h).to_i32(), clip.y0, clip.y1)
     if cx0 >= cx1 || cy0 >= cy1 { return }
     for y in cy0..cy1 {
-        for x in cx0..cx1 {
-            blend_pixel(mut fb, x, y, clip, color)
-        }
+        fill_span(mut pixels, stride_px, y, cx0, cx1, color, mode)
     }
 }
 
@@ -146,8 +187,17 @@ priv fn edge_fn(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
     (bx - ax) * (py - ay) - (by - ay) * (px - ax)
 }
 
-priv fn fill_triangle(mut fb: Framebuffer, clip: ClipBounds, a: Vec2, b: Vec2, c: Vec2, color: Color) {
-    if color.a == 0u8 { return }
+priv fn fill_triangle(
+    mut pixels: [u8],
+    stride_px: u64,
+    clip: ClipBounds,
+    a: Vec2,
+    b: Vec2,
+    c: Vec2,
+    color: Color,
+    mode: BlendMode,
+) {
+    if color.a == 0u8 && !(mode is .Replace) { return }
     let area = edge_fn(a.x, a.y, b.x, b.y, c.x, c.y)
     if std.f32.abs(area) < 0.0001 { return }
     let bx = if area < 0.0 { c } else { b }
@@ -156,30 +206,67 @@ priv fn fill_triangle(mut fb: Framebuffer, clip: ClipBounds, a: Vec2, b: Vec2, c
     let max_x = max_f32(a.x, max_f32(bx.x, cx.x))
     let min_y = min_f32(a.y, min_f32(bx.y, cx.y))
     let max_y = max_f32(a.y, max_f32(bx.y, cx.y))
-    let x0 = if std.f32.floor(min_x).to_i32() > clip.x0 { std.f32.floor(min_x).to_i32() } else { clip.x0 }
-    let y0 = if std.f32.floor(min_y).to_i32() > clip.y0 { std.f32.floor(min_y).to_i32() } else { clip.y0 }
-    let x1 = if std.f32.ceil(max_x).to_i32() < clip.x1 { std.f32.ceil(max_x).to_i32() } else { clip.x1 }
-    let y1 = if std.f32.ceil(max_y).to_i32() < clip.y1 { std.f32.ceil(max_y).to_i32() } else { clip.y1 }
+    let x0 = clamp_i32(std.f32.floor(min_x).to_i32(), clip.x0, clip.x1)
+    let y0 = clamp_i32(std.f32.floor(min_y).to_i32(), clip.y0, clip.y1)
+    let x1 = clamp_i32(std.f32.ceil(max_x).to_i32(), clip.x0, clip.x1)
+    let y1 = clamp_i32(std.f32.ceil(max_y).to_i32(), clip.y0, clip.y1)
+    if x0 >= x1 || y0 >= y1 { return }
+
+    let dx0 = -(cx.y - bx.y)
+    let dx1 = -(a.y - cx.y)
+    let dx2 = -(bx.y - a.y)
+    let dy0 = cx.x - bx.x
+    let dy1 = a.x - cx.x
+    let dy2 = bx.x - a.x
+    let start_px = x0.to_f32() + 0.5
+    let start_py = y0.to_f32() + 0.5
+    let row_w0 = edge_fn(bx.x, bx.y, cx.x, cx.y, start_px, start_py)
+    let row_w1 = edge_fn(cx.x, cx.y, a.x, a.y, start_px, start_py)
+    let row_w2 = edge_fn(a.x, a.y, bx.x, bx.y, start_px, start_py)
+
+    let opaque = (color.a == 255u8 && (mode is .Alpha)) || (mode is .Replace)
+    let packed = color.to_u32_abgr()
+
     for y in y0..y1 {
-        let py = y.to_f32() + 0.5
+        let w0 = row_w0
+        let w1 = row_w1
+        let w2 = row_w2
+        let row_base = y.to_u64() * stride_px
         for x in x0..x1 {
-            let px = x.to_f32() + 0.5
-            let w0 = edge_fn(bx.x, bx.y, cx.x, cx.y, px, py)
-            let w1 = edge_fn(cx.x, cx.y, a.x, a.y, px, py)
-            let w2 = edge_fn(a.x, a.y, bx.x, bx.y, px, py)
             if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
-                blend_pixel(mut fb, x, y, clip, color)
+                let off = (row_base + x.to_u64()) * 4u64
+                if opaque {
+                    std.bytes.store_u32_le_slice(mut pixels, off, packed)
+                } else {
+                    let dst = std.bytes.load_u32_le(pixels, off)
+                    std.bytes.store_u32_le_slice(mut pixels, off, blend_packed(color, dst, mode))
+                }
             }
+            w0 = w0 + dx0
+            w1 = w1 + dx1
+            w2 = w2 + dx2
         }
+        row_w0 = row_w0 + dy0
+        row_w1 = row_w1 + dy1
+        row_w2 = row_w2 + dy2
     }
 }
 
-priv fn draw_thick_line(mut fb: Framebuffer, clip: ClipBounds, a: Vec2, b: Vec2, thickness: f32, color: Color) {
+priv fn draw_thick_line(
+    mut pixels: [u8],
+    stride_px: u64,
+    clip: ClipBounds,
+    a: Vec2,
+    b: Vec2,
+    thickness: f32,
+    color: Color,
+    mode: BlendMode,
+) {
     let t = max_f32(1.0, thickness)
     let dir = b.sub(a)
     let len = dir.len()
     if len < 0.0001 {
-        fill_axis_rect(mut fb, clip, Rect.new(a.x - t * 0.5, a.y - t * 0.5, t, t), color)
+        fill_axis_rect(mut pixels, stride_px, clip, Rect.new(a.x - t * 0.5, a.y - t * 0.5, t, t), color, mode)
         return
     }
     let n = dir.perp().scale(t * 0.5 / len)
@@ -187,113 +274,164 @@ priv fn draw_thick_line(mut fb: Framebuffer, clip: ClipBounds, a: Vec2, b: Vec2,
     let p1 = b.add(n)
     let p2 = b.sub(n)
     let p3 = a.sub(n)
-    fill_triangle(mut fb, clip, p0, p1, p2, color)
-    fill_triangle(mut fb, clip, p0, p2, p3, color)
+    fill_triangle(mut pixels, stride_px, clip, p0, p1, p2, color, mode)
+    fill_triangle(mut pixels, stride_px, clip, p0, p2, p3, color, mode)
 }
 
-priv fn fill_circle(mut fb: Framebuffer, clip: ClipBounds, center: Vec2, radius: f32, color: Color) {
-    if radius <= 0.0 || color.a == 0u8 { return }
+priv fn fill_circle(
+    mut pixels: [u8],
+    stride_px: u64,
+    clip: ClipBounds,
+    center: Vec2,
+    radius: f32,
+    color: Color,
+    mode: BlendMode,
+) {
+    if radius <= 0.0 { return }
+    if color.a == 0u8 && !(mode is .Replace) { return }
     let r2 = radius * radius
-    let x0 = if std.f32.floor(center.x - radius).to_i32() > clip.x0 { std.f32.floor(center.x - radius).to_i32() } else { clip.x0 }
-    let y0 = if std.f32.floor(center.y - radius).to_i32() > clip.y0 { std.f32.floor(center.y - radius).to_i32() } else { clip.y0 }
-    let x1 = if std.f32.ceil(center.x + radius).to_i32() < clip.x1 { std.f32.ceil(center.x + radius).to_i32() } else { clip.x1 }
-    let y1 = if std.f32.ceil(center.y + radius).to_i32() < clip.y1 { std.f32.ceil(center.y + radius).to_i32() } else { clip.y1 }
+    let y0 = clamp_i32(std.f32.floor(center.y - radius).to_i32(), clip.y0, clip.y1)
+    let y1 = clamp_i32(std.f32.ceil(center.y + radius).to_i32(), clip.y0, clip.y1)
     for y in y0..y1 {
         let dy = y.to_f32() + 0.5 - center.y
-        for x in x0..x1 {
-            let dx = x.to_f32() + 0.5 - center.x
-            if dx * dx + dy * dy <= r2 {
-                blend_pixel(mut fb, x, y, clip, color)
-            }
+        let rem = r2 - dy * dy
+        if rem >= 0.0 {
+            let half_w = std.f32.sqrt(rem)
+            let sx0 = clamp_i32(std.f32.ceil(center.x - half_w - 0.5).to_i32(), clip.x0, clip.x1)
+            let sx1 = clamp_i32(std.f32.floor(center.x + half_w - 0.5).to_i32() + 1i32, clip.x0, clip.x1)
+            fill_span(mut pixels, stride_px, y, sx0, sx1, color, mode)
         }
     }
 }
 
-priv fn stroke_circle(mut fb: Framebuffer, clip: ClipBounds, center: Vec2, radius: f32, thickness: f32, color: Color) {
-    if radius <= 0.0 || color.a == 0u8 { return }
+priv fn stroke_circle(
+    mut pixels: [u8],
+    stride_px: u64,
+    clip: ClipBounds,
+    center: Vec2,
+    radius: f32,
+    thickness: f32,
+    color: Color,
+    mode: BlendMode,
+) {
+    if radius <= 0.0 { return }
+    if color.a == 0u8 && !(mode is .Replace) { return }
     let half_t = max_f32(0.5, thickness * 0.5)
     let r_outer = radius + half_t
     let r_inner = max_f32(0.0, radius - half_t)
     let r_outer2 = r_outer * r_outer
     let r_inner2 = r_inner * r_inner
-    let x0 = if std.f32.floor(center.x - r_outer).to_i32() > clip.x0 { std.f32.floor(center.x - r_outer).to_i32() } else { clip.x0 }
-    let y0 = if std.f32.floor(center.y - r_outer).to_i32() > clip.y0 { std.f32.floor(center.y - r_outer).to_i32() } else { clip.y0 }
-    let x1 = if std.f32.ceil(center.x + r_outer).to_i32() < clip.x1 { std.f32.ceil(center.x + r_outer).to_i32() } else { clip.x1 }
-    let y1 = if std.f32.ceil(center.y + r_outer).to_i32() < clip.y1 { std.f32.ceil(center.y + r_outer).to_i32() } else { clip.y1 }
+    let y0 = clamp_i32(std.f32.floor(center.y - r_outer).to_i32(), clip.y0, clip.y1)
+    let y1 = clamp_i32(std.f32.ceil(center.y + r_outer).to_i32(), clip.y0, clip.y1)
     for y in y0..y1 {
         let dy = y.to_f32() + 0.5 - center.y
-        for x in x0..x1 {
-            let dx = x.to_f32() + 0.5 - center.x
-            let d2 = dx * dx + dy * dy
-            if d2 <= r_outer2 && d2 >= r_inner2 {
-                blend_pixel(mut fb, x, y, clip, color)
+        let dy2 = dy * dy
+        let rem_out = r_outer2 - dy2
+        if rem_out >= 0.0 {
+            let out_w = std.f32.sqrt(rem_out)
+            let ox0 = clamp_i32(std.f32.ceil(center.x - out_w - 0.5).to_i32(), clip.x0, clip.x1)
+            let ox1 = clamp_i32(std.f32.floor(center.x + out_w - 0.5).to_i32() + 1i32, clip.x0, clip.x1)
+            let rem_in = r_inner2 - dy2
+            if rem_in > 0.0 {
+                let in_w = std.f32.sqrt(rem_in)
+                let ix0 = clamp_i32(std.f32.ceil(center.x - in_w - 0.5).to_i32(), ox0, ox1)
+                let ix1 = clamp_i32(std.f32.floor(center.x + in_w - 0.5).to_i32() + 1i32, ox0, ox1)
+                fill_span(mut pixels, stride_px, y, ox0, ix0, color, mode)
+                fill_span(mut pixels, stride_px, y, ix1, ox1, color, mode)
+            } else {
+                fill_span(mut pixels, stride_px, y, ox0, ox1, color, mode)
             }
         }
     }
 }
 
-priv fn fill_rounded_rect(mut fb: Framebuffer, clip: ClipBounds, rect: Rect, radius: f32, color: Color) {
-    if rect.w <= 0.0 || rect.h <= 0.0 || color.a == 0u8 { return }
+priv fn fill_rounded_rect(
+    mut pixels: [u8],
+    stride_px: u64,
+    clip: ClipBounds,
+    rect: Rect,
+    radius: f32,
+    color: Color,
+    mode: BlendMode,
+) {
+    if rect.w <= 0.0 || rect.h <= 0.0 { return }
+    if color.a == 0u8 && !(mode is .Replace) { return }
     let max_r = min_f32(rect.w, rect.h) * 0.5
     let r = clamp_f32(radius, 0.0, max_r)
     if r <= 0.5 {
-        fill_axis_rect(mut fb, clip, rect, color)
+        fill_axis_rect(mut pixels, stride_px, clip, rect, color, mode)
         return
     }
     let r2 = r * r
-    let x0 = if std.f32.floor(rect.x).to_i32() > clip.x0 { std.f32.floor(rect.x).to_i32() } else { clip.x0 }
-    let y0 = if std.f32.floor(rect.y).to_i32() > clip.y0 { std.f32.floor(rect.y).to_i32() } else { clip.y0 }
-    let x1 = if std.f32.ceil(rect.x + rect.w).to_i32() < clip.x1 { std.f32.ceil(rect.x + rect.w).to_i32() } else { clip.x1 }
-    let y1 = if std.f32.ceil(rect.y + rect.h).to_i32() < clip.y1 { std.f32.ceil(rect.y + rect.h).to_i32() } else { clip.y1 }
+    let y0 = clamp_i32(std.f32.floor(rect.y).to_i32(), clip.y0, clip.y1)
+    let y1 = clamp_i32(std.f32.ceil(rect.y + rect.h).to_i32(), clip.y0, clip.y1)
     let inner_x0 = rect.x + r
     let inner_x1 = rect.x + rect.w - r
     let inner_y0 = rect.y + r
     let inner_y1 = rect.y + rect.h - r
+    let flat_x0 = clamp_i32(std.f32.floor(rect.x).to_i32(), clip.x0, clip.x1)
+    let flat_x1 = clamp_i32(std.f32.ceil(rect.x + rect.w).to_i32(), clip.x0, clip.x1)
+
     for y in y0..y1 {
         let py = y.to_f32() + 0.5
-        let cy = clamp_f32(py, inner_y0, inner_y1)
-        let dy = py - cy
-        for x in x0..x1 {
-            let px = x.to_f32() + 0.5
-            let cx = clamp_f32(px, inner_x0, inner_x1)
-            let dx = px - cx
-            if dx * dx + dy * dy <= r2 {
-                blend_pixel(mut fb, x, y, clip, color)
+        if py >= inner_y0 && py <= inner_y1 {
+            fill_span(mut pixels, stride_px, y, flat_x0, flat_x1, color, mode)
+        } else {
+            let cy = if py < inner_y0 { inner_y0 } else { inner_y1 }
+            let dy = py - cy
+            let rem = r2 - dy * dy
+            if rem >= 0.0 {
+                let half_w = std.f32.sqrt(rem)
+                let sx0 = clamp_i32(std.f32.ceil(inner_x0 - half_w - 0.5).to_i32(), clip.x0, clip.x1)
+                let sx1 = clamp_i32(std.f32.floor(inner_x1 + half_w - 0.5).to_i32() + 1i32, clip.x0, clip.x1)
+                fill_span(mut pixels, stride_px, y, sx0, sx1, color, mode)
             }
         }
     }
 }
 
 priv fn draw_rotated_rect(
-    mut fb: Framebuffer,
+    mut pixels: [u8],
+    stride_px: u64,
     clip: ClipBounds,
     cam: Option<Camera2D>,
     rect: Rect,
     origin: Vec2,
     rotation_deg: f32,
     color: Color,
+    mode: BlendMode,
 ) {
     let rad = deg_to_rad(rotation_deg)
     let pivot = Vec2.new(rect.x, rect.y)
-    let p0 = to_screen(cam, Vec2.new(0.0, 0.0).sub(origin).rotate(rad).add(pivot))
-    let p1 = to_screen(cam, Vec2.new(rect.w, 0.0).sub(origin).rotate(rad).add(pivot))
-    let p2 = to_screen(cam, Vec2.new(rect.w, rect.h).sub(origin).rotate(rad).add(pivot))
-    let p3 = to_screen(cam, Vec2.new(0.0, rect.h).sub(origin).rotate(rad).add(pivot))
-    fill_triangle(mut fb, clip, p0, p1, p2, color)
-    fill_triangle(mut fb, clip, p0, p2, p3, color)
+    let cos_r = std.f32.cos(rad)
+    let sin_r = std.f32.sin(rad)
+    let x0 = -origin.x
+    let y0 = -origin.y
+    let x1 = rect.w - origin.x
+    let y1 = rect.h - origin.y
+    let p0 = to_screen(cam, Vec2.new(pivot.x + x0 * cos_r - y0 * sin_r, pivot.y + x0 * sin_r + y0 * cos_r))
+    let p1 = to_screen(cam, Vec2.new(pivot.x + x1 * cos_r - y0 * sin_r, pivot.y + x1 * sin_r + y0 * cos_r))
+    let p2 = to_screen(cam, Vec2.new(pivot.x + x1 * cos_r - y1 * sin_r, pivot.y + x1 * sin_r + y1 * cos_r))
+    let p3 = to_screen(cam, Vec2.new(pivot.x + x0 * cos_r - y1 * sin_r, pivot.y + x0 * sin_r + y1 * cos_r))
+    fill_triangle(mut pixels, stride_px, clip, p0, p1, p2, color, mode)
+    fill_triangle(mut pixels, stride_px, clip, p0, p2, p3, color, mode)
 }
 
+/// Renders bitmap text using merged horizontal glyph runs for minimal span calls.
 priv fn draw_text_cmd(
-    mut fb: Framebuffer,
+    mut pixels: [u8],
+    stride_px: u64,
     clip: ClipBounds,
     cam: Option<Camera2D>,
-    text: str,
+    text_bytes: [u8],
     x: f32,
     y: f32,
     size: f32,
     color: Color,
+    mode: BlendMode,
 ) {
-    if text.len() == 0u64 || size <= 0.0 || color.a == 0u8 { return }
+    if text_bytes.len() == 0u64 || size <= 0.0 { return }
+    if color.a == 0u8 && !(mode is .Replace) { return }
     let origin = to_screen(cam, Vec2.new(x, y))
     let scale = (size / FONT_BASE_SIZE) * cam_scale(cam)
     let cell = max_f32(1.0, scale)
@@ -301,8 +439,9 @@ priv fn draw_text_cmd(
     let cursor_y = origin.y
     let line_step = (FONT_BASE_SIZE + 2.0) * scale
     let advance = FONT_BASE_SIZE * scale
-    for i in 0u64..text.len() {
-        let ch = text.byte(i)
+
+    for i in 0u64..text_bytes.len() {
+        let ch = text_bytes[i]
         if ch == 10u8 {
             cursor_x = origin.x
             cursor_y = cursor_y + line_step
@@ -311,11 +450,22 @@ priv fn draw_text_cmd(
                 let bits = glyph_row(ch, row)
                 if bits != 0u8 {
                     let py = cursor_y + row.to_f32() * scale
-                    for col in 0u32..8u32 {
-                        let mask = (0x80u8 >> col.to_u8())
+                    let col: u32 = 0u32
+                    while col < 8u32 {
+                        let mask = 0x80u8 >> col.to_u8()
                         if (bits & mask) != 0u8 {
-                            let px = cursor_x + col.to_f32() * scale
-                            fill_axis_rect(mut fb, clip, Rect.new(px, py, cell, cell), color)
+                            let run_start = col
+                            col += 1u32
+                            while col < 8u32 {
+                                let m2 = 0x80u8 >> col.to_u8()
+                                if (bits & m2) == 0u8 { break }
+                                col += 1u32
+                            }
+                            let run_len = (col - run_start).to_f32()
+                            let px = cursor_x + run_start.to_f32() * scale
+                            fill_axis_rect(mut pixels, stride_px, clip, Rect.new(px, py, run_len * cell, cell), color, mode)
+                        } else {
+                            col += 1u32
                         }
                     }
                 }
@@ -325,8 +475,29 @@ priv fn draw_text_cmd(
     }
 }
 
+priv fn write_texel(
+    mut pixels: [u8],
+    dst_off: u64,
+    raw: u32,
+    is_white_tint: bool,
+    tint: Color,
+    mode: BlendMode,
+) {
+    let alpha = raw >> 24u32
+    if alpha == 0u32 && !(mode is .Replace) { return }
+    if is_white_tint && alpha == 255u32 && ((mode is .Alpha) || (mode is .Replace)) {
+        std.bytes.store_u32_le_slice(mut pixels, dst_off, raw)
+    } else {
+        let texel = Color.from_u32_abgr(raw)
+        let colored = if is_white_tint { texel } else { Color.tint(texel, tint) }
+        let dst = std.bytes.load_u32_le(pixels, dst_off)
+        std.bytes.store_u32_le_slice(mut pixels, dst_off, blend_packed(colored, dst, mode))
+    }
+}
+
 priv fn blit_texture_pro(
-    mut fb: Framebuffer,
+    mut pixels: [u8],
+    stride_px: u64,
     clip: ClipBounds,
     cam: Option<Camera2D>,
     textures: TextureStore,
@@ -336,79 +507,199 @@ priv fn blit_texture_pro(
     origin: Vec2,
     rotation_deg: f32,
     tint: Color,
+    mode: BlendMode,
 ) {
-    if dst.w <= 0.0 || dst.h <= 0.0 || src.w <= 0.0 || src.h <= 0.0 || tint.a == 0u8 { return }
+    if dst.w <= 0.0 || dst.h <= 0.0 { return }
+    if std.f32.abs(src.w) <= 0.0 || std.f32.abs(src.h) <= 0.0 { return }
+    if tint.a == 0u8 && !(mode is .Replace) { return }
     let img = match textures.get(id) {
         .Some(v) => v
         .None => return
     }
+    let iw = img.width
+    let ih = img.height
+    let src_bytes = img.pixels.view_of()
+    let is_white_tint = tint.r == 255u8 && tint.g == 255u8 && tint.b == 255u8 && tint.a == 255u8
+
+    let flip_x = src.w < 0.0
+    let flip_y = src.h < 0.0
+    let abs_sw = std.f32.abs(src.w)
+    let abs_sh = std.f32.abs(src.h)
+    let cam_rot = match cam {
+        .Some(c) => c.rotation_deg
+        .None => 0.0
+    }
+    let no_rot = std.f32.abs(rotation_deg) < 0.0001 && std.f32.abs(cam_rot) < 0.0001
+
+    if no_rot {
+        let p0 = to_screen(cam, Vec2.new(dst.x - origin.x, dst.y - origin.y))
+        let p1 = to_screen(cam, Vec2.new(dst.x - origin.x + dst.w, dst.y - origin.y + dst.h))
+        let dw = p1.x - p0.x
+        let dh = p1.y - p0.y
+        if dw <= 0.0 || dh <= 0.0 { return }
+
+        let x0 = clamp_i32(std.f32.floor(p0.x).to_i32(), clip.x0, clip.x1)
+        let y0 = clamp_i32(std.f32.floor(p0.y).to_i32(), clip.y0, clip.y1)
+        let x1 = clamp_i32(std.f32.ceil(p1.x).to_i32(), clip.x0, clip.x1)
+        let y1 = clamp_i32(std.f32.ceil(p1.y).to_i32(), clip.y0, clip.y1)
+        if x0 >= x1 || y0 >= y1 { return }
+
+        // Fast path 1: 1:1 unscaled, unflipped, axis-aligned integer blit
+        if !flip_x && !flip_y && std.f32.abs(dw - abs_sw) < 0.01 && std.f32.abs(dh - abs_sh) < 0.01 {
+            let dst_ix0 = std.f32.floor(p0.x + 0.5).to_i32()
+            let dst_iy0 = std.f32.floor(p0.y + 0.5).to_i32()
+            let src_ix0 = std.f32.floor(src.x + 0.5).to_i32()
+            let src_iy0 = std.f32.floor(src.y + 0.5).to_i32()
+            for y in y0..y1 {
+                let sy = src_iy0 + (y - dst_iy0)
+                if sy >= 0i32 && sy.to_u32() < ih {
+                    let dst_row = y.to_u64() * stride_px
+                    let src_row = sy.to_u64() * iw.to_u64()
+                    for x in x0..x1 {
+                        let sx = src_ix0 + (x - dst_ix0)
+                        if sx >= 0i32 && sx.to_u32() < iw {
+                            let raw = std.bytes.load_u32_le(src_bytes, (src_row + sx.to_u64()) * 4u64)
+                            write_texel(mut pixels, (dst_row + x.to_u64()) * 4u64, raw, is_white_tint, tint, mode)
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        // Fast path 2: axis-aligned scaled or flipped blit (no trig, no camera transform per pixel)
+        let du = abs_sw / dw
+        let dv = abs_sh / dh
+        let u_start_base = if flip_x { src.x + abs_sw - (x0.to_f32() + 0.5 - p0.x) * du } else { src.x + (x0.to_f32() + 0.5 - p0.x) * du }
+        let v_cur = if flip_y { src.y + abs_sh - (y0.to_f32() + 0.5 - p0.y) * dv } else { src.y + (y0.to_f32() + 0.5 - p0.y) * dv }
+        let u_step = if flip_x { -du } else { du }
+        let v_step = if flip_y { -dv } else { dv }
+
+        for y in y0..y1 {
+            let sy = std.f32.floor(v_cur).to_i32()
+            if sy >= 0i32 && sy.to_u32() < ih {
+                let dst_row = y.to_u64() * stride_px
+                let src_row = sy.to_u64() * iw.to_u64()
+                let u_cur = u_start_base
+                for x in x0..x1 {
+                    let sx = std.f32.floor(u_cur).to_i32()
+                    if sx >= 0i32 && sx.to_u32() < iw {
+                        let raw = std.bytes.load_u32_le(src_bytes, (src_row + sx.to_u64()) * 4u64)
+                        write_texel(mut pixels, (dst_row + x.to_u64()) * 4u64, raw, is_white_tint, tint, mode)
+                    }
+                    u_cur = u_cur + u_step
+                }
+            }
+            v_cur = v_cur + v_step
+        }
+        return
+    }
+
+    // General rotated path: precompute trig & affine screen->UV basis ONCE (zero trig per pixel).
     let rad = deg_to_rad(rotation_deg)
+    let cos_r = std.f32.cos(rad)
+    let sin_r = std.f32.sin(rad)
     let pivot = Vec2.new(dst.x, dst.y)
-    let p0 = to_screen(cam, Vec2.new(0.0, 0.0).sub(origin).rotate(rad).add(pivot))
-    let p1 = to_screen(cam, Vec2.new(dst.w, 0.0).sub(origin).rotate(rad).add(pivot))
-    let p2 = to_screen(cam, Vec2.new(dst.w, dst.h).sub(origin).rotate(rad).add(pivot))
-    let p3 = to_screen(cam, Vec2.new(0.0, dst.h).sub(origin).rotate(rad).add(pivot))
+    let lx0 = -origin.x
+    let ly0 = -origin.y
+    let lx1 = dst.w - origin.x
+    let ly1 = dst.h - origin.y
+    let p0 = to_screen(cam, Vec2.new(pivot.x + lx0 * cos_r - ly0 * sin_r, pivot.y + lx0 * sin_r + ly0 * cos_r))
+    let p1 = to_screen(cam, Vec2.new(pivot.x + lx1 * cos_r - ly0 * sin_r, pivot.y + lx1 * sin_r + ly0 * cos_r))
+    let p2 = to_screen(cam, Vec2.new(pivot.x + lx1 * cos_r - ly1 * sin_r, pivot.y + lx1 * sin_r + ly1 * cos_r))
+    let p3 = to_screen(cam, Vec2.new(pivot.x + lx0 * cos_r - ly1 * sin_r, pivot.y + lx0 * sin_r + ly1 * cos_r))
     let min_x = min_f32(min_f32(p0.x, p1.x), min_f32(p2.x, p3.x))
     let max_x = max_f32(max_f32(p0.x, p1.x), max_f32(p2.x, p3.x))
     let min_y = min_f32(min_f32(p0.y, p1.y), min_f32(p2.y, p3.y))
     let max_y = max_f32(max_f32(p0.y, p1.y), max_f32(p2.y, p3.y))
-    let x0 = if std.f32.floor(min_x).to_i32() > clip.x0 { std.f32.floor(min_x).to_i32() } else { clip.x0 }
-    let y0 = if std.f32.floor(min_y).to_i32() > clip.y0 { std.f32.floor(min_y).to_i32() } else { clip.y0 }
-    let x1 = if std.f32.ceil(max_x).to_i32() < clip.x1 { std.f32.ceil(max_x).to_i32() } else { clip.x1 }
-    let y1 = if std.f32.ceil(max_y).to_i32() < clip.y1 { std.f32.ceil(max_y).to_i32() } else { clip.y1 }
-    let iw = img.width
-    let ih = img.height
+    let x0 = clamp_i32(std.f32.floor(min_x).to_i32(), clip.x0, clip.x1)
+    let y0 = clamp_i32(std.f32.floor(min_y).to_i32(), clip.y0, clip.y1)
+    let x1 = clamp_i32(std.f32.ceil(max_x).to_i32(), clip.x0, clip.x1)
+    let y1 = clamp_i32(std.f32.ceil(max_y).to_i32(), clip.y0, clip.y1)
+    if x0 >= x1 || y0 >= y1 { return }
+
+    let total_rad = -(rad + deg_to_rad(cam_rot))
+    let inv_cos = std.f32.cos(total_rad)
+    let inv_sin = std.f32.sin(total_rad)
+    let inv_z = 1.0 / cam_scale(cam)
+    let inv_dw = 1.0 / dst.w
+    let inv_dh = 1.0 / dst.h
+
+    let start_world = match cam {
+        .Some(c) => c.screen_to_world(Vec2.new(x0.to_f32() + 0.5, y0.to_f32() + 0.5))
+        .None => Vec2.new(x0.to_f32() + 0.5, y0.to_f32() + 0.5)
+    }
+    let rel_start = start_world.sub(pivot)
+    let neg_cos = std.f32.cos(-rad)
+    let neg_sin = std.f32.sin(-rad)
+    let u_row = (rel_start.x * neg_cos - rel_start.y * neg_sin + origin.x) * inv_dw
+    let v_row = (rel_start.x * neg_sin + rel_start.y * neg_cos + origin.y) * inv_dh
+
+    let du_dx = inv_cos * inv_z * inv_dw
+    let dv_dx = inv_sin * inv_z * inv_dh
+    let du_dy = -inv_sin * inv_z * inv_dw
+    let dv_dy = inv_cos * inv_z * inv_dh
+
     for y in y0..y1 {
-        let py = y.to_f32() + 0.5
+        let u = u_row
+        let v = v_row
+        let dst_row = y.to_u64() * stride_px
         for x in x0..x1 {
-            let px = x.to_f32() + 0.5
-            let world = match cam {
-                .Some(c) => c.screen_to_world(Vec2.new(px, py))
-                .None => Vec2.new(px, py)
-            }
-            let local = world.sub(pivot).rotate(-rad).add(origin)
-            let u = local.x / dst.w
-            let v = local.y / dst.h
             if u >= 0.0 && u < 1.0 && v >= 0.0 && v < 1.0 {
-                let sx = (src.x + u * src.w).to_i32()
-                let sy = (src.y + v * src.h).to_i32()
+                let tu = if flip_x { 1.0 - u } else { u }
+                let tv = if flip_y { 1.0 - v } else { v }
+                let sx = std.f32.floor(src.x + tu * abs_sw).to_i32()
+                let sy = std.f32.floor(src.y + tv * abs_sh).to_i32()
                 if sx >= 0i32 && sy >= 0i32 && sx.to_u32() < iw && sy.to_u32() < ih {
-                    let base = (sy.to_u64() * iw.to_u64() + sx.to_u64()) * 4u64
-                    let texel = Color {
-                        r: img.pixels[base]
-                        g: img.pixels[base + 1u64]
-                        b: img.pixels[base + 2u64]
-                        a: img.pixels[base + 3u64]
-                    }
-                    blend_pixel(mut fb, x, y, clip, Color.tint(texel, tint))
+                    let raw = std.bytes.load_u32_le(src_bytes, (sy.to_u64() * iw.to_u64() + sx.to_u64()) * 4u64)
+                    write_texel(mut pixels, (dst_row + x.to_u64()) * 4u64, raw, is_white_tint, tint, mode)
                 }
             }
+            u = u + du_dx
+            v = v + dv_dx
         }
+        u_row = u_row + du_dy
+        v_row = v_row + dv_dy
     }
 }
 
-/// Rasterizes all commands in `list` into `fb` using `textures`.
-pub fn render(list: DrawList, textures: TextureStore, mut fb: Framebuffer) {
+/// Rasterizes all commands in `list` directly into a caller-owned tightly packed RGBA8 slice
+/// (zero intermediate framebuffer copy — ideal for WebAssembly canvas memory).
+pub fn render_into(
+    list: DrawList,
+    textures: TextureStore,
+    width: u32,
+    height: u32,
+    mut pixels: [u8],
+) {
+    let needed = width.to_u64() * height.to_u64() * 4u64
+    if width == 0u32 || height == 0u32 || pixels.len() < needed { return }
+    let stride_px = width.to_u64()
     let cam: Option<Camera2D> = Option<Camera2D>.None
     let scissor: Option<Rect> = Option<Rect>.None
-    let clip = active_clip(fb, scissor)
+    let clip = active_clip(width, height, scissor)
+    let blend_mode: BlendMode = .Alpha
+    let text_all = list.text_buf.view_of()
+
     for i in 0u64..list.cmds.len() {
-        match list.cmds[i] {
-            .Clear { color } => clear_fb(mut fb, color)
+        let cmd = list.cmds[i]
+        match cmd {
+            .Clear { color } => clear_rgba(mut pixels, width, height, color)
             .BeginCamera { camera } => { cam = .Some(camera) }
             .EndCamera => { cam = Option<Camera2D>.None }
             .BeginScissor { rect } => {
                 scissor = .Some(rect)
-                clip = active_clip(fb, scissor)
+                clip = active_clip(width, height, scissor)
             }
             .EndScissor => {
                 scissor = Option<Rect>.None
-                clip = active_clip(fb, scissor)
+                clip = active_clip(width, height, scissor)
             }
+            .SetBlendMode { mode } => { blend_mode = mode }
             .Line { a, b, thickness, color } => {
                 let sa = to_screen(cam, a)
                 let sb = to_screen(cam, b)
-                draw_thick_line(mut fb, clip, sa, sb, thickness * cam_scale(cam), color)
+                draw_thick_line(mut pixels, stride_px, clip, sa, sb, thickness * cam_scale(cam), color, blend_mode)
             }
             .RectFill { rect, color } => {
                 match cam {
@@ -416,12 +707,12 @@ pub fn render(list: DrawList, textures: TextureStore, mut fb: Framebuffer) {
                         if std.f32.abs(c.rotation_deg) < 0.0001 {
                             let p0 = c.world_to_screen(Vec2.new(rect.x, rect.y))
                             let p1 = c.world_to_screen(Vec2.new(rect.x + rect.w, rect.y + rect.h))
-                            fill_axis_rect(mut fb, clip, Rect.new(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y), color)
+                            fill_axis_rect(mut pixels, stride_px, clip, Rect.new(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y), color, blend_mode)
                         } else {
-                            draw_rotated_rect(mut fb, clip, cam, rect, Vec2.ZERO, 0.0, color)
+                            draw_rotated_rect(mut pixels, stride_px, clip, cam, rect, Vec2.ZERO, 0.0, color, blend_mode)
                         }
                     }
-                    .None => fill_axis_rect(mut fb, clip, rect, color)
+                    .None => fill_axis_rect(mut pixels, stride_px, clip, rect, color, blend_mode)
                 }
             }
             .RectLines { rect, thickness, color } => {
@@ -430,41 +721,41 @@ pub fn render(list: DrawList, textures: TextureStore, mut fb: Framebuffer) {
                 let p2 = to_screen(cam, Vec2.new(rect.x + rect.w, rect.y + rect.h))
                 let p3 = to_screen(cam, Vec2.new(rect.x, rect.y + rect.h))
                 let t = thickness * cam_scale(cam)
-                draw_thick_line(mut fb, clip, p0, p1, t, color)
-                draw_thick_line(mut fb, clip, p1, p2, t, color)
-                draw_thick_line(mut fb, clip, p2, p3, t, color)
-                draw_thick_line(mut fb, clip, p3, p0, t, color)
+                draw_thick_line(mut pixels, stride_px, clip, p0, p1, t, color, blend_mode)
+                draw_thick_line(mut pixels, stride_px, clip, p1, p2, t, color, blend_mode)
+                draw_thick_line(mut pixels, stride_px, clip, p2, p3, t, color, blend_mode)
+                draw_thick_line(mut pixels, stride_px, clip, p3, p0, t, color, blend_mode)
             }
             .RectRounded { rect, radius, color } => {
                 match cam {
                     .Some(c) => {
                         let p0 = c.world_to_screen(Vec2.new(rect.x, rect.y))
                         let p1 = c.world_to_screen(Vec2.new(rect.x + rect.w, rect.y + rect.h))
-                        fill_rounded_rect(mut fb, clip, Rect.new(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y), radius * cam_scale(cam), color)
+                        fill_rounded_rect(mut pixels, stride_px, clip, Rect.new(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y), radius * cam_scale(cam), color, blend_mode)
                     }
-                    .None => fill_rounded_rect(mut fb, clip, rect, radius, color)
+                    .None => fill_rounded_rect(mut pixels, stride_px, clip, rect, radius, color, blend_mode)
                 }
             }
             .RectPro { rect, origin, rotation_deg, color } => {
-                draw_rotated_rect(mut fb, clip, cam, rect, origin, rotation_deg, color)
+                draw_rotated_rect(mut pixels, stride_px, clip, cam, rect, origin, rotation_deg, color, blend_mode)
             }
             .CircleFill { center, radius, color } => {
-                fill_circle(mut fb, clip, to_screen(cam, center), radius * cam_scale(cam), color)
+                fill_circle(mut pixels, stride_px, clip, to_screen(cam, center), radius * cam_scale(cam), color, blend_mode)
             }
             .CircleLines { center, radius, thickness, color } => {
-                stroke_circle(mut fb, clip, to_screen(cam, center), radius * cam_scale(cam), thickness * cam_scale(cam), color)
+                stroke_circle(mut pixels, stride_px, clip, to_screen(cam, center), radius * cam_scale(cam), thickness * cam_scale(cam), color, blend_mode)
             }
             .TriangleFill { a, b, c, color } => {
-                fill_triangle(mut fb, clip, to_screen(cam, a), to_screen(cam, b), to_screen(cam, c), color)
+                fill_triangle(mut pixels, stride_px, clip, to_screen(cam, a), to_screen(cam, b), to_screen(cam, c), color, blend_mode)
             }
             .TriangleLines { a, b, c, thickness, color } => {
                 let sa = to_screen(cam, a)
                 let sb = to_screen(cam, b)
                 let sc = to_screen(cam, c)
                 let t = thickness * cam_scale(cam)
-                draw_thick_line(mut fb, clip, sa, sb, t, color)
-                draw_thick_line(mut fb, clip, sb, sc, t, color)
-                draw_thick_line(mut fb, clip, sc, sa, t, color)
+                draw_thick_line(mut pixels, stride_px, clip, sa, sb, t, color, blend_mode)
+                draw_thick_line(mut pixels, stride_px, clip, sb, sc, t, color, blend_mode)
+                draw_thick_line(mut pixels, stride_px, clip, sc, sa, t, color, blend_mode)
             }
             .PolyFill { center, sides, radius, rotation_deg, color } => {
                 if sides >= 3u32 && radius > 0.0 {
@@ -472,21 +763,38 @@ pub fn render(list: DrawList, textures: TextureStore, mut fb: Framebuffer) {
                     let sr = radius * cam_scale(cam)
                     let start = deg_to_rad(rotation_deg)
                     let step = TAU / sides.to_f32()
-                    for k in 0u32..sides {
-                        let a0 = start + k.to_f32() * step
-                        let a1 = start + (k + 1u32).to_f32() * step
-                        let p0 = Vec2.new(sc.x + std.f32.cos(a0) * sr, sc.y + std.f32.sin(a0) * sr)
+                    let prev_angle = start
+                    let prev_p = Vec2.new(sc.x + std.f32.cos(prev_angle) * sr, sc.y + std.f32.sin(prev_angle) * sr)
+                    for k in 1u32..=sides {
+                        let a1 = start + k.to_f32() * step
                         let p1 = Vec2.new(sc.x + std.f32.cos(a1) * sr, sc.y + std.f32.sin(a1) * sr)
-                        fill_triangle(mut fb, clip, sc, p0, p1, color)
+                        fill_triangle(mut pixels, stride_px, clip, sc, prev_p, p1, color, blend_mode)
+                        prev_p = p1
                     }
                 }
             }
-            .Text { text, x, y, size, color } => {
-                draw_text_cmd(mut fb, clip, cam, text, x, y, size, color)
+            .Text { text_off, text_len, x, y, size, color } => {
+                let start = text_off.to_u64()
+                let end = start + text_len.to_u64()
+                if end <= text_all.len() {
+                    draw_text_cmd(mut pixels, stride_px, clip, cam, text_all[start..end], x, y, size, color, blend_mode)
+                }
             }
             .TexturePro { id, src, dst, origin, rotation_deg, tint } => {
-                blit_texture_pro(mut fb, clip, cam, textures, id, src, dst, origin, rotation_deg, tint)
+                blit_texture_pro(mut pixels, stride_px, clip, cam, textures, id, src, dst, origin, rotation_deg, tint, blend_mode)
             }
         }
     }
+}
+
+/// Rasterizes all commands in `list` into `fb` using `textures`.
+pub fn render(list: DrawList, textures: TextureStore, mut fb: Framebuffer) {
+    let slice = fb.pixels.view_of_mut()
+    render_into(list, textures, fb.width, fb.height, mut slice)
+}
+
+/// Rasterizes all commands in `list` into an offscreen `Image` render target.
+pub fn render_to_image(list: DrawList, textures: TextureStore, mut target: Image) {
+    let slice = target.pixels.view_of_mut()
+    render_into(list, textures, target.width, target.height, mut slice)
 }

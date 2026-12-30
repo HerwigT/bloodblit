@@ -1,4 +1,4 @@
-/// Shared application configuration and deterministic `HeadlessRunner` for testing games.
+/// Shared application configuration, unified `Context`, and deterministic `HeadlessRunner`.
 namespace bloodblit
 
 /// Window and loop configuration shared by desktop and web hosts.
@@ -10,35 +10,112 @@ pub struct AppConfig {
     pub resizable: bool = false
 }
 
+/// Unified per-frame game context passed into `update`, bundling input, timing, textures,
+/// queued audio commands, and optional persistent save bytes (backed by `localStorage` on web).
+pub struct Context {
+    pub input: Input
+    pub info: FrameInfo
+    pub textures: TextureStore
+    pub audio: AudioQueue
+    save_data: Vec<u8> = []
+    save_dirty: bool = false
+    loaded_data: Vec<u8> = []
+}
+
+pub fn Context.new(width: u32, height: u32) -> Context {
+    Context {
+        input: Input.new()
+        info: FrameInfo { width, height }
+        textures: TextureStore.new()
+        audio: AudioQueue.new()
+        save_data: []
+        save_dirty: false
+        loaded_data: []
+    }
+}
+
+pub fn Context.play_sound(mut self: Context, sound_id: u32) {
+    self.audio.play(sound_id, 1.0, 1.0)
+}
+
+pub fn Context.play_sound_ex(mut self: Context, sound_id: u32, volume: f32, pitch: f32) {
+    self.audio.play(sound_id, volume, pitch)
+}
+
+pub fn Context.play_loop(mut self: Context, sound_id: u32, volume: f32, pitch: f32) {
+    self.audio.play_loop(sound_id, volume, pitch)
+}
+
+pub fn Context.stop_all_sounds(mut self: Context) {
+    self.audio.stop_all()
+}
+
+/// Stages bytes to be persisted by the host (e.g. browser `localStorage`).
+pub fn Context.save_bytes(mut self: Context, data: [u8]) {
+    self.save_data.clear()
+    self.save_data.push_bytes(data)
+    self.save_dirty = true
+}
+
+/// Returns bytes loaded by the host at startup (empty if none).
+pub fn Context.loaded_bytes(self: Context) -> [u8] {
+    self.loaded_data.view_of()
+}
+
+/// Called by the host to supply initial persisted save bytes.
+pub fn Context.set_loaded_bytes(mut self: Context, data: [u8]) {
+    self.loaded_data.clear()
+    self.loaded_data.push_bytes(data)
+}
+
+pub fn Context.has_pending_save(self: Context) -> bool {
+    self.save_dirty
+}
+
+/// Copies pending save bytes into `out` and clears the dirty flag. Returns bytes written.
+pub fn Context.take_save_into(mut self: Context, mut out: [u8]) -> u32 {
+    if !self.save_dirty { return 0u32 }
+    self.save_dirty = false
+    let n = if self.save_data.len() < out.len() { self.save_data.len() } else { out.len() }
+    for i in 0u64..n {
+        out[i] = self.save_data[i]
+    }
+    n.to_u32()
+}
+
 /// Drives any `bloodblit` game without a window or GPU, ideal for deterministic tests.
 pub struct HeadlessRunner {
-    pub input: Input = Input.new()
+    pub ctx: Context
     pub draw_list: DrawList
     pub fb: Framebuffer
+    pub mixer: AudioMixer
+    pub sounds: Vec<Sound>
     pub elapsed: f64 = 0.0
     pub frame: u64 = 0u64
 }
 
 pub fn HeadlessRunner.new(width: u32, height: u32) -> HeadlessRunner {
     HeadlessRunner {
-        input: Input.new()
+        ctx: Context.new(width, height)
         draw_list: DrawList.new(width, height)
         fb: Framebuffer.new(width, height)
+        mixer: AudioMixer.new()
+        sounds: []
         elapsed: 0.0
         frame: 0u64
     }
 }
 
-/// Advances one frame: calls `update`, then `draw`, then rasterizes into `runner.fb`.
+/// Advances one frame: calls `update`, flushes queued audio into `mixer`, calls `draw`,
+/// and rasterizes into `runner.fb`.
 pub fn HeadlessRunner.step<S>(
     mut runner: HeadlessRunner,
     dt: f32,
     mut state: S,
-    textures: TextureStore,
-    update: |mut S, Input, FrameInfo| -> bool from { update },
+    update: |mut S, mut Context| -> bool from { update },
     draw: |S, mut DrawList| -> () from { draw },
 ) -> bool {
-    let info = FrameInfo {
+    runner.ctx.info = FrameInfo {
         dt
         elapsed: runner.elapsed
         frame: runner.frame
@@ -46,12 +123,13 @@ pub fn HeadlessRunner.step<S>(
         width: runner.fb.width
         height: runner.fb.height
     }
-    let keep_going = update(mut state, runner.input, info)
+    let keep_going = update(mut state, mut runner.ctx)
+    runner.ctx.audio.flush_into(mut runner.mixer)
     runner.draw_list.reset(runner.fb.width, runner.fb.height)
     draw(state, mut runner.draw_list)
-    render(runner.draw_list, textures, mut runner.fb)
+    render(runner.draw_list, runner.ctx.textures, mut runner.fb)
     runner.elapsed = runner.elapsed + dt.to_f64()
     runner.frame += 1u64
-    runner.input.begin_frame()
+    runner.ctx.input.begin_frame()
     keep_going
 }

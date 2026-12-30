@@ -1,8 +1,15 @@
-/// Pure-Blood procedural retro sound effects and fixed-voice stereo mixer.
+/// Pure-Blood procedural retro sound effects, WAV decoding, fixed-voice stereo mixer, and AudioQueue.
 namespace bloodblit
 
 pub const DEFAULT_SAMPLE_RATE: u32 = 44100u32
 pub const MIXER_VOICES: u64 = 16u64
+pub const AUDIO_QUEUE_CAP: u64 = 32u64
+
+@derive(Eq, Copy, Show)
+pub enum AudioError {
+    Malformed
+    Unsupported
+}
 
 @derive(Eq, Copy, Show)
 pub enum Waveform {
@@ -65,6 +72,92 @@ pub fn Sound.sweep(start_hz: f32, end_hz: f32, duration_sec: f32, wave: Waveform
     Sound { sample_rate: DEFAULT_SAMPLE_RATE, samples }
 }
 
+priv fn decode_wav_sample(bytes: [u8], off: u64, audio_format: u16, bits: u16) -> f32 {
+    if audio_format == 3u16 && bits == 32u16 {
+        return clamp_f32(std.f32.from_bits(std.bytes.load_u32_le(bytes, off)), -1.0, 1.0)
+    }
+    if bits == 8u16 {
+        return (bytes[off].to_f32() - 128.0) / 128.0
+    }
+    if bits == 16u16 {
+        let u = std.bytes.load_u16_le(bytes, off)
+        let s = if u >= 32768u16 { u.to_i32() - 65536i32 } else { u.to_i32() }
+        return s.to_f32() / 32768.0
+    }
+    if bits == 24u16 {
+        let b0 = bytes[off].to_u32()
+        let b1 = bytes[off + 1u64].to_u32()
+        let b2 = bytes[off + 2u64].to_u32()
+        let u = b0 | (b1 << 8u32) | (b2 << 16u32)
+        let s = if (u & 0x80_0000u32) != 0u32 { u.to_i32() - 0x100_0000i32 } else { u.to_i32() }
+        return s.to_f32() / 8388608.0
+    }
+    0.0
+}
+
+/// Decodes a RIFF/WAVE file (mono or stereo; PCM 8/16/24-bit or IEEE float 32-bit) into a mono `Sound`.
+pub fn Sound.from_wav(bytes: [u8]) -> Sound fails { AudioError } {
+    if bytes.len() < 44u64 { fail .Malformed }
+    if std.bytes.load_u32_le(bytes, 0u64) != 0x4646_4952u32 { fail .Malformed } // "RIFF"
+    if std.bytes.load_u32_le(bytes, 8u64) != 0x4556_4157u32 { fail .Malformed } // "WAVE"
+
+    let has_fmt = false
+    let audio_format: u16 = 0u16
+    let channels: u16 = 0u16
+    let sample_rate: u32 = 0u32
+    let bits_per_sample: u16 = 0u16
+    let has_data = false
+    let data_off: u64 = 0u64
+    let data_len: u64 = 0u64
+
+    let pos: u64 = 12u64
+    while pos + 8u64 <= bytes.len() {
+        let chunk_id = std.bytes.load_u32_le(bytes, pos)
+        let chunk_size = std.bytes.load_u32_le(bytes, pos + 4u64).to_u64()
+        let body_off = pos + 8u64
+        if body_off > bytes.len() || chunk_size > bytes.len() - body_off {
+            fail .Malformed
+        }
+        if chunk_id == 0x2074_6D66u32 { // "fmt "
+            if chunk_size < 16u64 { fail .Malformed }
+            audio_format = std.bytes.load_u16_le(bytes, body_off)
+            channels = std.bytes.load_u16_le(bytes, body_off + 2u64)
+            sample_rate = std.bytes.load_u32_le(bytes, body_off + 4u64)
+            bits_per_sample = std.bytes.load_u16_le(bytes, body_off + 14u64)
+            if sample_rate == 0u32 { fail .Malformed }
+            if channels != 1u16 && channels != 2u16 { fail .Unsupported }
+            let supported = (audio_format == 1u16 && (bits_per_sample == 8u16 || bits_per_sample == 16u16 || bits_per_sample == 24u16))
+                || (audio_format == 3u16 && bits_per_sample == 32u16)
+            if !supported { fail .Unsupported }
+            has_fmt = true
+        } else if chunk_id == 0x6174_6164u32 { // "data"
+            data_off = body_off
+            data_len = chunk_size
+            has_data = true
+        }
+        let padded = chunk_size + (chunk_size & 1u64)
+        pos = body_off + padded
+    }
+
+    if !has_fmt || !has_data { fail .Malformed }
+    let bytes_per_sample = (bits_per_sample / 8u16).to_u64()
+    let frame_bytes = bytes_per_sample * channels.to_u64()
+    if frame_bytes == 0u64 { fail .Malformed }
+    let frame_count = data_len / frame_bytes
+    let samples: Vec<f32> = std.Vec.with_capacity<f32>(frame_count)
+    for f in 0u64..frame_count {
+        let off = data_off + f * frame_bytes
+        if channels == 1u16 {
+            samples.push(decode_wav_sample(bytes, off, audio_format, bits_per_sample))
+        } else {
+            let l = decode_wav_sample(bytes, off, audio_format, bits_per_sample)
+            let r = decode_wav_sample(bytes, off + bytes_per_sample, audio_format, bits_per_sample)
+            samples.push((l + r) * 0.5)
+        }
+    }
+    Sound { sample_rate, samples }
+}
+
 pub fn Sound.sfx_jump() -> Sound {
     Sound.sweep(240.0, 620.0, 0.14, .Square, 0.25)
 }
@@ -88,16 +181,22 @@ pub fn Sound.sfx_explosion() -> Sound {
 @derive(Copy)
 priv struct Voice {
     active: bool = false
+    looping: bool = false
     sound_id: u32 = 0u32
     pos: f32 = 0.0
     pitch: f32 = 1.0
     volume: f32 = 1.0
 }
 
-/// Zero-allocation polyphonic stereo mixer (16 voices).
+priv fn clamp_sample_rate(hz: u32) -> u32 {
+    if hz < 8000u32 || hz > 192000u32 { DEFAULT_SAMPLE_RATE } else { hz }
+}
+
+/// Zero-allocation polyphonic stereo mixer (16 voices) with sample-rate resampling and looping.
 @derive(Copy)
 pub struct AudioMixer {
     voices: [Voice; 16] = [Voice {}; 16]
+    pub sample_rate: u32 = DEFAULT_SAMPLE_RATE
     pub master_volume: f32 = 0.8
 }
 
@@ -105,24 +204,56 @@ pub fn AudioMixer.new() -> AudioMixer {
     AudioMixer {}
 }
 
-/// Starts playing `sound_id` (index into the sound bank slice passed to `mix_stereo`).
-pub fn AudioMixer.play(mut self: AudioMixer, sound_id: u32, volume: f32, pitch: f32) {
+pub fn AudioMixer.with_sample_rate(hz: u32) -> AudioMixer {
+    AudioMixer { sample_rate: clamp_sample_rate(hz) }
+}
+
+pub fn AudioMixer.set_sample_rate(mut self: AudioMixer, hz: u32) {
+    self.sample_rate = clamp_sample_rate(hz)
+}
+
+priv fn start_voice(mut self: AudioMixer, sound_id: u32, volume: f32, pitch: f32, looping: bool) -> u32 {
     let p = if pitch > 0.05 { pitch } else { 1.0 }
     let v = clamp_f32(volume, 0.0, 2.0)
     for i in 0u64..MIXER_VOICES {
         if !self.voices[i].active {
-            self.voices[i] = Voice { active: true, sound_id, pos: 0.0, pitch: p, volume: v }
-            return
+            self.voices[i] = Voice { active: true, looping, sound_id, pos: 0.0, pitch: p, volume: v }
+            return i.to_u32()
         }
     }
-    self.voices[0] = Voice { active: true, sound_id, pos: 0.0, pitch: p, volume: v }
+    self.voices[0] = Voice { active: true, looping, sound_id, pos: 0.0, pitch: p, volume: v }
+    0u32
+}
+
+/// Starts playing `sound_id` once (index into the sound bank slice passed to `mix_stereo`).
+pub fn AudioMixer.play(mut self: AudioMixer, sound_id: u32, volume: f32, pitch: f32) {
+    let _ = start_voice(mut self, sound_id, volume, pitch, false)
+}
+
+/// Starts looping `sound_id` (e.g. background music/ambience). Returns the assigned voice index.
+pub fn AudioMixer.play_loop(mut self: AudioMixer, sound_id: u32, volume: f32, pitch: f32) -> u32 {
+    start_voice(mut self, sound_id, volume, pitch, true)
+}
+
+pub fn AudioMixer.stop_voice(mut self: AudioMixer, voice_id: u32) {
+    if voice_id.to_u64() < MIXER_VOICES {
+        self.voices[voice_id.to_u64()].active = false
+    }
+}
+
+pub fn AudioMixer.stop_all(mut self: AudioMixer) {
+    for i in 0u64..MIXER_VOICES {
+        self.voices[i].active = false
+    }
 }
 
 /// Mixes active voices into interleaved stereo `f32` samples (`[L, R, L, R, ...]`).
+/// Automatically resamples each `Sound.sample_rate` to match `self.sample_rate`.
 /// Returns the number of stereo frames written.
 pub fn AudioMixer.mix_stereo(mut self: AudioMixer, sounds: [Sound], mut out_interleaved: [f32]) -> u64 {
     let frames = out_interleaved.len() / 2u64
     let master = clamp_f32(self.master_volume, 0.0, 1.5)
+    let mixer_hz = clamp_sample_rate(self.sample_rate).to_f32()
     for f in 0u64..frames {
         let sample: f32 = 0.0
         for vi in 0u64..MIXER_VOICES {
@@ -131,12 +262,28 @@ pub fn AudioMixer.mix_stereo(mut self: AudioMixer, sounds: [Sound], mut out_inte
                 if sid >= sounds.len() {
                     self.voices[vi].active = false
                 } else {
-                    let idx = self.voices[vi].pos.to_u64()
-                    if idx >= sounds[sid].samples.len() {
+                    let clip_len = sounds[sid].samples.len()
+                    if clip_len == 0u64 {
                         self.voices[vi].active = false
                     } else {
-                        sample = sample + sounds[sid].samples[idx] * self.voices[vi].volume
-                        self.voices[vi].pos = self.voices[vi].pos + self.voices[vi].pitch
+                        let idx = self.voices[vi].pos.to_u64()
+                        if idx >= clip_len {
+                            if self.voices[vi].looping {
+                                self.voices[vi].pos = 0.0
+                                sample = sample + sounds[sid].samples[0] * self.voices[vi].volume
+                            } else {
+                                self.voices[vi].active = false
+                            }
+                        } else {
+                            sample = sample + sounds[sid].samples[idx] * self.voices[vi].volume
+                            let rate_scale = sounds[sid].sample_rate.to_f32() / mixer_hz
+                            let next_pos = self.voices[vi].pos + self.voices[vi].pitch * rate_scale
+                            if self.voices[vi].looping && next_pos >= clip_len.to_f32() {
+                                self.voices[vi].pos = next_pos - clip_len.to_f32()
+                            } else {
+                                self.voices[vi].pos = next_pos
+                            }
+                        }
                     }
                 }
             }
@@ -146,4 +293,64 @@ pub fn AudioMixer.mix_stereo(mut self: AudioMixer, sounds: [Sound], mut out_inte
         out_interleaved[f * 2u64 + 1u64] = clamped
     }
     frames
+}
+
+/// Queued audio command emitted by game logic during `update`.
+@derive(Eq, Copy, Show)
+pub enum AudioCmd {
+    Play { sound_id: u32, volume: f32, pitch: f32 }
+    PlayLoop { sound_id: u32, volume: f32, pitch: f32 }
+    StopAll
+}
+
+/// Fixed-capacity zero-allocation queue so simultaneous sounds are never dropped.
+@derive(Copy)
+pub struct AudioQueue {
+    cmds: [AudioCmd; 32] = [.StopAll; 32]
+    count: u32 = 0u32
+}
+
+pub fn AudioQueue.new() -> AudioQueue {
+    AudioQueue {}
+}
+
+pub fn AudioQueue.clear(mut self: AudioQueue) {
+    self.count = 0u32
+}
+
+pub fn AudioQueue.len(self: AudioQueue) -> u32 {
+    self.count
+}
+
+pub fn AudioQueue.play(mut self: AudioQueue, sound_id: u32, volume: f32, pitch: f32) {
+    if self.count.to_u64() < AUDIO_QUEUE_CAP {
+        self.cmds[self.count.to_u64()] = .Play { sound_id, volume, pitch }
+        self.count = self.count + 1u32
+    }
+}
+
+pub fn AudioQueue.play_loop(mut self: AudioQueue, sound_id: u32, volume: f32, pitch: f32) {
+    if self.count.to_u64() < AUDIO_QUEUE_CAP {
+        self.cmds[self.count.to_u64()] = .PlayLoop { sound_id, volume, pitch }
+        self.count = self.count + 1u32
+    }
+}
+
+pub fn AudioQueue.stop_all(mut self: AudioQueue) {
+    if self.count.to_u64() < AUDIO_QUEUE_CAP {
+        self.cmds[self.count.to_u64()] = .StopAll
+        self.count = self.count + 1u32
+    }
+}
+
+/// Dispatches all queued commands into `mixer` and clears the queue.
+pub fn AudioQueue.flush_into(mut self: AudioQueue, mut mixer: AudioMixer) {
+    for i in 0u32..self.count {
+        match self.cmds[i.to_u64()] {
+            .Play { sound_id, volume, pitch } => mixer.play(sound_id, volume, pitch)
+            .PlayLoop { sound_id, volume, pitch } => { let _ = mixer.play_loop(sound_id, volume, pitch) }
+            .StopAll => mixer.stop_all()
+        }
+    }
+    self.count = 0u32
 }

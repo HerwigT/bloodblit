@@ -1,86 +1,91 @@
-/// Zero-`unsafe` WebAssembly C-ABI exports for Brickout on `bloodblit`.
-/// Session state is held inside `std.hot` behind an opaque `u64` handle.
+/// Thin zero-`unsafe` WebAssembly C-ABI exports for Brickout on `bloodblit.web`.
+/// All `std.hot` handle management lives inside `bloodblit.web.host_*`.
 namespace brickout_wasm
-
-struct Session {
-    surface: bloodblit.web.WebSurface
-    game: brickout.GameState
-}
 
 @export("bb_create")
 pub fn bb_create(width: u32, height: u32) -> u64 {
     let surface = bloodblit.web.WebSurface.new(width, height)
     let (textures, ball_tex) = brickout.create_textures()
-    surface.textures = move textures
+    surface.ctx.textures = move textures
     surface.sounds = brickout.create_sounds()
     let game = brickout.GameState.new(ball_tex)
-    let session = Session { surface: move surface, game: move game }
-    match std.hot.try_box_new<Session>(move session) {
-        .Ok(handle) => handle
-        .Err(_) => 0u64
-    }
+    bloodblit.web.host_create<brickout.GameState>(move surface, move game)
 }
 
 @export("bb_key")
-pub fn bb_key(handle: u64, dom_code: u32, down: u32) {
-    let _ = std.hot.try_with_box_mut<Session, u32>(handle) { mut s =>
-        s.surface.set_dom_key(dom_code, down != 0u32)
-        1u32
-    }
+pub fn bb_key(handle: u64, key_id: u32, down: u32) {
+    bloodblit.web.host_key<brickout.GameState>(handle, key_id, down)
+}
+
+@export("bb_char")
+pub fn bb_char(handle: u64, codepoint: u32) {
+    bloodblit.web.host_char<brickout.GameState>(handle, codepoint)
+}
+
+@export("bb_blur")
+pub fn bb_blur(handle: u64) {
+    bloodblit.web.host_blur<brickout.GameState>(handle)
 }
 
 @export("bb_mouse_move")
 pub fn bb_mouse_move(handle: u64, x: f32, y: f32) {
-    let _ = std.hot.try_with_box_mut<Session, u32>(handle) { mut s =>
-        s.surface.set_mouse_pos(x, y)
-        1u32
-    }
+    bloodblit.web.host_mouse_move<brickout.GameState>(handle, x, y)
 }
 
 @export("bb_mouse_button")
 pub fn bb_mouse_button(handle: u64, button_ix: u32, down: u32) {
-    let _ = std.hot.try_with_box_mut<Session, u32>(handle) { mut s =>
-        s.surface.set_mouse_button(button_ix, down != 0u32)
-        1u32
-    }
+    bloodblit.web.host_mouse_button<brickout.GameState>(handle, button_ix, down)
 }
 
 @export("bb_mouse_wheel")
 pub fn bb_mouse_wheel(handle: u64, delta: f32) {
-    let _ = std.hot.try_with_box_mut<Session, u32>(handle) { mut s =>
-        s.surface.add_mouse_wheel(delta)
-        1u32
-    }
+    bloodblit.web.host_mouse_wheel<brickout.GameState>(handle, delta)
+}
+
+@export("bb_gamepad")
+pub fn bb_gamepad(
+    handle: u64,
+    connected: u32,
+    buttons: u32,
+    ax0: f32,
+    ax1: f32,
+    ax2: f32,
+    ax3: f32,
+) {
+    bloodblit.web.host_gamepad<brickout.GameState>(handle, connected, buttons, ax0, ax1, ax2, ax3)
+}
+
+@export("bb_resize")
+pub fn bb_resize(handle: u64, width: u32, height: u32) {
+    bloodblit.web.host_resize<brickout.GameState>(handle, width, height)
+}
+
+@export("bb_set_sample_rate")
+pub fn bb_set_sample_rate(handle: u64, sample_rate: u32) {
+    bloodblit.web.host_set_sample_rate<brickout.GameState>(handle, sample_rate)
+}
+
+@export("bb_load")
+pub fn bb_load(handle: u64, data: [u8]) {
+    bloodblit.web.host_load<brickout.GameState>(handle, data)
+}
+
+@export("bb_save")
+pub fn bb_save(handle: u64, mut out: [u8]) -> u32 {
+    bloodblit.web.host_save<brickout.GameState>(handle, mut out)
 }
 
 @export("bb_step")
 pub fn bb_step(handle: u64, dt_sec: f32, mut rgba_out: [u8]) -> u32 {
-    let res = std.hot.try_with_box_mut<Session, u32>(handle) { mut s =>
-        let written = s.surface.step_into(dt_sec, mut s.game, mut rgba_out, brickout.update, brickout.draw)
-        match s.game.take_sfx() {
-            .Some(sfx_id) => s.surface.mixer.play(sfx_id, 0.9, 1.0)
-            .None => {}
-        }
-        written
-    }
-    match res {
-        .Some(written) => written
-        .None => 0u32
-    }
+    bloodblit.web.host_step<brickout.GameState>(handle, dt_sec, mut rgba_out, brickout.update, brickout.draw)
 }
 
 @export("bb_audio")
 pub fn bb_audio(handle: u64, mut pcm_out: [f32]) -> u32 {
-    let res = std.hot.try_with_box_mut<Session, u32>(handle) { mut s =>
-        s.surface.fill_audio(mut pcm_out)
-    }
-    match res {
-        .Some(frames) => frames
-        .None => 0u32
-    }
+    bloodblit.web.host_audio<brickout.GameState>(handle, mut pcm_out)
 }
 
 @export("bb_destroy")
 pub fn bb_destroy(handle: u64) {
-    let _ = std.hot.try_box_drop<Session>(handle)
+    bloodblit.web.host_destroy<brickout.GameState>(handle)
 }
