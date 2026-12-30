@@ -179,24 +179,31 @@ export async function startBloodblit(wasmUrl, canvas, options = {}) {
       if (typeof e.bb_set_sample_rate === 'function') {
         e.bb_set_sample_rate(handle, nextCtx.sampleRate >>> 0)
       }
+      let node = null
       if (nextCtx.audioWorklet && typeof Blob !== 'undefined' && typeof URL.createObjectURL === 'function') {
-        workletUrl = URL.createObjectURL(new Blob([WORKLET_CODE], { type: 'application/javascript' }))
-        await nextCtx.audioWorklet.addModule(workletUrl)
-        const node = new AudioWorkletNode(nextCtx, 'bloodblit-audio', {
-          numberOfInputs: 0,
-          numberOfOutputs: 1,
-          outputChannelCount: [2],
-        })
-        node.port.onmessage = () => {
+        try {
+          workletUrl = URL.createObjectURL(new Blob([WORKLET_CODE], { type: 'application/javascript' }))
+          await nextCtx.audioWorklet.addModule(workletUrl)
+          node = new AudioWorkletNode(nextCtx, 'bloodblit-audio', {
+            numberOfInputs: 0,
+            numberOfOutputs: 1,
+            outputChannelCount: [2],
+          })
+          node.port.onmessage = () => {
+            workletNeedsPump = true
+          }
+          node.connect(nextCtx.destination)
           workletNeedsPump = true
+        } catch (_workletErr) {
+          if (workletUrl) {
+            URL.revokeObjectURL(workletUrl)
+            workletUrl = null
+          }
+          node = null
         }
-        node.connect(nextCtx.destination)
-        audioCtx = nextCtx
-        audioNode = node
-        workletNeedsPump = true
-        pumpWorklet()
-      } else {
-        const node = nextCtx.createScriptProcessor(audioFrames, 0, 2)
+      }
+      if (!node) {
+        node = nextCtx.createScriptProcessor(audioFrames, 0, 2)
         node.onaudioprocess = (ev) => {
           e.bb_audio(handle, audioPtr, audioLen)
           const src = new Float32Array(e.memory.buffer, audioPtr, audioLen)
@@ -208,9 +215,10 @@ export async function startBloodblit(wasmUrl, canvas, options = {}) {
           }
         }
         node.connect(nextCtx.destination)
-        audioCtx = nextCtx
-        audioNode = node
       }
+      audioCtx = nextCtx
+      audioNode = node
+      if (workletNeedsPump) pumpWorklet()
     } catch (_err) {
       if (workletUrl) {
         URL.revokeObjectURL(workletUrl)
@@ -382,7 +390,13 @@ export async function startBloodblit(wasmUrl, canvas, options = {}) {
 
   function pollGamepad() {
     if (typeof e.bb_gamepad !== 'function' || typeof navigator.getGamepads !== 'function') return
-    const pads = navigator.getGamepads()
+    let pads
+    try {
+      pads = navigator.getGamepads()
+    } catch (_err) {
+      return
+    }
+    if (!pads) return
     let pad = null
     for (let i = 0; i < pads.length; i++) {
       if (pads[i] && pads[i].connected) {
