@@ -59,3 +59,27 @@ test "Brickout launches ball, moves paddle without mouse snap, and renders deter
     assert runner2.step(0.016667, mut state2, brickout.update, brickout.draw)
     assert runner2.fb.hash() == h1
 }
+
+test "Brickout launches on tap and moves paddle smoothly on touch drag" {
+    let (textures, ball_tex) = brickout.create_textures()
+    let state = brickout.GameState.new(ball_tex)
+    let runner = bloodblit.HeadlessRunner.new(320u32, 240u32)
+    runner.ctx.textures = move textures
+
+    assert state.phase == .Ready
+    // Tap at x=60 (world x=120) launches the ball and moves paddle left
+    runner.ctx.input.set_touch(1i32, true, bloodblit.Vec2.new(60.0, 200.0))
+    assert runner.step(0.016667, mut state, brickout.update, brickout.draw)
+    assert state.phase == .Playing
+    let after_left = state.paddle_x
+    assert after_left < 200.0
+
+    // Drag to x=250 (world x=500) moves paddle right
+    runner.ctx.input.set_touch(1i32, true, bloodblit.Vec2.new(250.0, 200.0))
+    assert runner.step(0.016667, mut state, brickout.update, brickout.draw)
+    assert state.paddle_x > 400.0
+
+    runner.ctx.input.set_touch(1i32, false, bloodblit.Vec2.new(250.0, 200.0))
+    assert runner.step(0.016667, mut state, brickout.update, brickout.draw)
+    assert state.phase == .Playing
+}

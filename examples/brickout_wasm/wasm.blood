@@ -42,6 +42,11 @@ pub fn bb_mouse_wheel(handle: u64, delta: f32) {
     bloodblit.web.host_mouse_wheel<brickout.GameState>(handle, delta)
 }
 
+@export("bb_touch")
+pub fn bb_touch(handle: u64, id: i32, active: u32, x: f32, y: f32) {
+    bloodblit.web.host_touch<brickout.GameState>(handle, id, active, x, y)
+}
+
 @export("bb_gamepad")
 pub fn bb_gamepad(
     handle: u64,

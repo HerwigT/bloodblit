@@ -2,15 +2,25 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
   <title>Brickout — bloodblit (Blood + Wasm32)</title>
   <style>
     * { box-sizing: border-box; }
-    body {
+    html, body {
       margin: 0;
+      padding: 0;
       min-height: 100vh;
+      min-height: 100dvh;
+      overflow: hidden;
+      overscroll-behavior: none;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    body {
       display: grid;
       place-items: center;
+      padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
       background: #0d0f14;
       color: #f3f4f6;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -19,10 +29,14 @@
       display: grid;
       gap: 12px;
       padding: 20px;
+      max-width: 100vw;
       background: #151922;
       border: 1px solid #2b3240;
       border-radius: 12px;
       box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
     }
     .bar {
       display: flex;
@@ -39,7 +53,7 @@
       color: #e5e7eb;
       border: 1px solid #374151;
       border-radius: 6px;
-      padding: 4px 10px;
+      padding: 6px 10px;
       font: inherit;
       font-size: 12px;
       cursor: pointer;
@@ -47,17 +61,28 @@
     button:hover { background: #2f374a; }
     canvas {
       display: block;
-      width: 640px;
-      height: 480px;
-      max-width: calc(100vw - 64px);
+      max-width: 100%;
+      margin: 0 auto;
       aspect-ratio: 4 / 3;
       image-rendering: pixelated;
       touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
       border: 1px solid #374151;
       border-radius: 6px;
       background: #000;
     }
     .hint { color: #9ca3af; font-size: 12px; text-align: center; }
+    @media (max-width: 680px) {
+      .shell {
+        gap: 8px;
+        padding: 8px;
+        border-radius: 8px;
+      }
+      .bar { font-size: 12px; gap: 8px; }
+      .hint { font-size: 11px; }
+    }
   </style>
 </head>
 <body>
@@ -70,7 +95,7 @@
       </div>
     </div>
     <canvas id="game" width="640" height="480"></canvas>
-    <div class="hint">← / →, A / D, Mouse or Gamepad · Space to launch · R to restart</div>
+    <div class="hint">Drag or ← / → / A / D to move · Tap or Space to launch · R to restart</div>
   </main>
   <script type="module">
     import { startBloodblit } from './bloodblit.js'

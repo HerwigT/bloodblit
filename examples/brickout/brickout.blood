@@ -220,7 +220,10 @@ pub fn update(mut s: GameState, mut ctx: bloodblit.Context) -> bool {
             s.paddle_x = s.paddle_x + ax * paddle_speed * dt
         }
     }
-    if ctx.input.mouse_moved() {
+    if ctx.input.is_touch_active() {
+        let scale_x = if ctx.info.width > 0u32 { WORLD_W / ctx.info.width.to_f32() } else { 1.0 }
+        s.paddle_x = ctx.input.touch_pos(0u32).x * scale_x - PADDLE_W * 0.5
+    } else if ctx.input.mouse_moved() {
         let scale_x = if ctx.info.width > 0u32 { WORLD_W / ctx.info.width.to_f32() } else { 1.0 }
         s.paddle_x = ctx.input.mouse_pos().x * scale_x - PADDLE_W * 0.5
     }
@@ -228,6 +231,7 @@ pub fn update(mut s: GameState, mut ctx: bloodblit.Context) -> bool {
 
     let action_pressed = ctx.input.is_key_pressed(.Space)
         || ctx.input.is_mouse_pressed(.Left)
+        || ctx.input.was_tapped()
         || ctx.input.is_gamepad_pressed(.South)
         || ctx.input.is_gamepad_pressed(.Start)
 
@@ -409,20 +413,20 @@ pub fn draw(s: GameState, mut dl: bloodblit.DrawList) {
 
     match s.phase {
         .Ready => {
-            dl.draw_text_centered("PRESS SPACE TO LAUNCH", WORLD_W * 0.5, 290.0, 16.0, bloodblit.RAYWHITE)
-            dl.draw_text_centered("ARROWS / A-D / MOUSE / PAD", WORLD_W * 0.5, 318.0, 10.0, bloodblit.LIGHTGRAY)
+            dl.draw_text_centered("SPACE OR TAP TO LAUNCH", WORLD_W * 0.5, 290.0, 16.0, bloodblit.RAYWHITE)
+            dl.draw_text_centered("DRAG / MOUSE / ARROWS / PAD", WORLD_W * 0.5, 318.0, 10.0, bloodblit.LIGHTGRAY)
         }
         .Won => {
             dl.draw_rect(140.0, 220.0, 360.0, 96.0, bloodblit.BLACK.fade(0.75))
             dl.draw_rect_lines(bloodblit.Rect.new(140.0, 220.0, 360.0, 96.0), 2.0, bloodblit.GOLD)
             dl.draw_text_centered("YOU WIN!", WORLD_W * 0.5, 240.0, 24.0, bloodblit.GOLD)
-            dl.draw_text_centered("PRESS R OR SPACE", WORLD_W * 0.5, 280.0, 12.0, bloodblit.RAYWHITE)
+            dl.draw_text_centered("PRESS R, SPACE OR TAP", WORLD_W * 0.5, 280.0, 12.0, bloodblit.RAYWHITE)
         }
         .GameOver => {
             dl.draw_rect(140.0, 220.0, 360.0, 96.0, bloodblit.BLACK.fade(0.75))
             dl.draw_rect_lines(bloodblit.Rect.new(140.0, 220.0, 360.0, 96.0), 2.0, bloodblit.BLOOD)
             dl.draw_text_centered("GAME OVER", WORLD_W * 0.5, 240.0, 24.0, bloodblit.BLOOD)
-            dl.draw_text_centered("PRESS R OR SPACE", WORLD_W * 0.5, 280.0, 12.0, bloodblit.RAYWHITE)
+            dl.draw_text_centered("PRESS R, SPACE OR TAP", WORLD_W * 0.5, 280.0, 12.0, bloodblit.RAYWHITE)
         }
         .Playing => {}
     }

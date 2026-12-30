@@ -5,6 +5,7 @@ pub const KEY_COUNT: u64 = 128u64
 pub const MOUSE_BUTTON_COUNT: u64 = 3u64
 pub const CHAR_QUEUE_CAP: u32 = 16u32
 pub const GAMEPAD_AXIS_COUNT: u32 = 4u32
+pub const MAX_TOUCH_POINTS: u64 = 8u64
 
 /// Keyboard keys supported by `bloodblit`.
 @derive(Eq, Copy, Show)
@@ -448,7 +449,16 @@ pub fn GamepadButton.bit(b: GamepadButton) -> u32 {
     1u32 << shift
 }
 
-/// Snapshot of keyboard, text input, pointer, and gamepad state with edge detection.
+/// Active or inactive touch contact tracked by `Input`.
+@derive(Eq, Copy, Show)
+pub struct TouchPoint {
+    pub active: bool = false
+    pub id: i32 = 0i32
+    pub pos: Vec2 = Vec2.ZERO
+    pub prev_pos: Vec2 = Vec2.ZERO
+}
+
+/// Snapshot of keyboard, text input, pointer, touch, and gamepad state with edge detection.
 @derive(Copy)
 pub struct Input {
     keys_curr: [bool; 128] = [false; 128]
@@ -466,6 +476,8 @@ pub struct Input {
     gp_curr: u32 = 0u32
     gp_prev: u32 = 0u32
     gp_axes: [f32; 4] = [0.0; 4]
+    touches: [TouchPoint; 8] = [TouchPoint {}; 8]
+    touch_started_this_frame: bool = false
 }
 
 pub fn Input.new() -> Input {
@@ -482,15 +494,24 @@ pub fn Input.begin_frame(mut inp: Input) {
     inp.moved_this_frame = false
     inp.wheel = 0.0
     inp.char_len = 0u32
+    for i in 0u64..MAX_TOUCH_POINTS {
+        if inp.touches[i].active {
+            inp.touches[i].prev_pos = inp.touches[i].pos
+        }
+    }
+    inp.touch_started_this_frame = false
 }
 
-/// Clears all currently held keys, mouse buttons, and gamepad state (call on window/tab blur).
+/// Clears all currently held keys, mouse buttons, touch points, and gamepad state (call on window/tab blur).
 pub fn Input.clear_held(mut inp: Input) {
     for i in 0u64..128u64 {
         inp.keys_curr[i] = false
     }
     for i in 0u64..3u64 {
         inp.mouse_curr[i] = false
+    }
+    for i in 0u64..MAX_TOUCH_POINTS {
+        inp.touches[i].active = false
     }
     inp.gp_curr = 0u32
     inp.gp_axes = [0.0; 4]
@@ -603,4 +624,76 @@ pub fn Input.is_gamepad_released(inp: Input, btn: GamepadButton) -> bool {
 
 pub fn Input.gamepad_axis(inp: Input, axis: u32) -> f32 {
     if axis < GAMEPAD_AXIS_COUNT { inp.gp_axes[axis.to_u64()] } else { 0.0 }
+}
+
+/// Updates or registers a touch point by host pointer `id`.
+pub fn Input.set_touch(mut inp: Input, id: i32, active: bool, pos: Vec2) {
+    for i in 0u64..MAX_TOUCH_POINTS {
+        if inp.touches[i].active && inp.touches[i].id == id {
+            if active {
+                inp.touches[i].pos = pos
+            } else {
+                inp.touches[i].active = false
+            }
+            return
+        }
+    }
+    if active {
+        for i in 0u64..MAX_TOUCH_POINTS {
+            if !inp.touches[i].active {
+                inp.touches[i] = TouchPoint { active: true, id, pos, prev_pos: pos }
+                inp.touch_started_this_frame = true
+                return
+            }
+        }
+    }
+}
+
+pub fn Input.touch_count(inp: Input) -> u32 {
+    let n: u32 = 0u32
+    for i in 0u64..MAX_TOUCH_POINTS {
+        if inp.touches[i].active { n = n + 1u32 }
+    }
+    n
+}
+
+pub fn Input.is_touch_active(inp: Input) -> bool {
+    inp.touch_count() > 0u32
+}
+
+pub fn Input.was_tapped(inp: Input) -> bool {
+    inp.touch_started_this_frame
+}
+
+pub fn Input.touch_pos(inp: Input, index: u32) -> Vec2 {
+    let seen: u32 = 0u32
+    for i in 0u64..MAX_TOUCH_POINTS {
+        if inp.touches[i].active {
+            if seen == index { return inp.touches[i].pos }
+            seen = seen + 1u32
+        }
+    }
+    Vec2.ZERO
+}
+
+pub fn Input.touch_delta(inp: Input, index: u32) -> Vec2 {
+    let seen: u32 = 0u32
+    for i in 0u64..MAX_TOUCH_POINTS {
+        if inp.touches[i].active {
+            if seen == index { return inp.touches[i].pos.sub(inp.touches[i].prev_pos) }
+            seen = seen + 1u32
+        }
+    }
+    Vec2.ZERO
+}
+
+pub fn Input.touch_id(inp: Input, index: u32) -> i32 {
+    let seen: u32 = 0u32
+    for i in 0u64..MAX_TOUCH_POINTS {
+        if inp.touches[i].active {
+            if seen == index { return inp.touches[i].id }
+            seen = seen + 1u32
+        }
+    }
+    -1i32
 }

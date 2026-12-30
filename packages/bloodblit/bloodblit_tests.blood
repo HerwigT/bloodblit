@@ -142,6 +142,37 @@ test "Input keys, mouse_moved, blur clear, text queue, and gamepad edges" {
     assert inp.is_gamepad_released(.South)
 }
 
+test "Input multi-touch tracks tap, drag delta, release, and clear_held" {
+    let inp = bloodblit.Input.new()
+    assert inp.touch_count() == 0u32
+    assert !inp.is_touch_active()
+    assert !inp.was_tapped()
+
+    inp.set_touch(1i32, true, bloodblit.Vec2.new(100.0, 200.0))
+    inp.set_touch(2i32, true, bloodblit.Vec2.new(300.0, 250.0))
+    assert inp.touch_count() == 2u32
+    assert inp.is_touch_active()
+    assert inp.was_tapped()
+    assert inp.touch_id(0u32) == 1i32
+    assert inp.touch_id(1u32) == 2i32
+    assert approx(inp.touch_pos(0u32).x, 100.0, 0.001)
+    assert approx(inp.touch_pos(1u32).x, 300.0, 0.001)
+
+    inp.begin_frame()
+    assert !inp.was_tapped()
+    inp.set_touch(1i32, true, bloodblit.Vec2.new(130.0, 210.0))
+    assert approx(inp.touch_delta(0u32).x, 30.0, 0.001)
+    assert approx(inp.touch_delta(0u32).y, 10.0, 0.001)
+
+    inp.set_touch(1i32, false, bloodblit.Vec2.new(130.0, 210.0))
+    assert inp.touch_count() == 1u32
+    assert inp.touch_id(0u32) == 2i32
+
+    inp.clear_held()
+    assert inp.touch_count() == 0u32
+    assert !inp.is_touch_active()
+}
+
 test "FixedStep accumulator and deterministic Rng" {
     let fs = bloodblit.FixedStep.new(60.0)
     assert fs.push(0.051) == 3u32

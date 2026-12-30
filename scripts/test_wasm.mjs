@@ -64,6 +64,14 @@ if (typeof e.bb_blur === 'function') {
   e.bb_key(handle, KEY_RIGHT, 0)
 }
 
+if (typeof e.bb_touch === 'function') {
+  e.bb_touch(handle, 1, 1, 200, 200)
+  e.bb_step(handle, 1 / 60, rgbaPtr, rgbaLen)
+  e.bb_touch(handle, 1, 1, 120, 200)
+  e.bb_step(handle, 1 / 60, rgbaPtr, rgbaLen)
+  e.bb_touch(handle, 1, 0, 120, 200)
+}
+
 if (typeof e.bb_gamepad === 'function') {
   e.bb_gamepad(handle, 1, 0, 0.5, 0, 0, 0)
   e.bb_step(handle, 1 / 60, rgbaPtr, rgbaLen)

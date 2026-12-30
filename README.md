@@ -7,7 +7,7 @@ A raylib-inspired, **pure-Blood** 2D game development library for [`anomalyco/bl
 > **Note:** GitHub Actions CI is currently set to manual `workflow_dispatch` while no free runners are available.
 
 - **Zero C bindings required** in the core library (`caps: []`, zero FFI, zero `std.Unsafe`)
-- **WebAssembly (`wasm32-unknown-unknown`)** browser-first support with zero imports, direct-to-buffer rendering (zero extra framebuffer copy), `AudioWorklet` stereo audio, `event.code` keys, gamepad, touch safety, integer scaling, fullscreen, and optional `localStorage` persistence
+- **WebAssembly (`wasm32-unknown-unknown`)** browser-first support with zero imports, direct-to-buffer rendering (zero extra framebuffer copy), `AudioWorklet` stereo audio, `event.code` keys, multi-touch (`bb_touch`), gamepad, responsive mobile scaling, integer desktop scaling, fullscreen, and optional `localStorage` persistence
 - **macOS (`arm64`) & Linux (`x86_64` / `arm64`)** desktop windows via Blood's native GPU `ui` package (single reused texture slot, zero slot leaks, deadline-paced loop, blur/text/resize handling)
 - **Deterministic headless testing** (`HeadlessRunner` + FNV-1a framebuffer hashing) so you can test gameplay, collisions, input, audio, and rendered pixels in `blood test` without a display
 
@@ -16,7 +16,7 @@ A raylib-inspired, **pure-Blood** 2D game development library for [`anomalyco/bl
 - **Color & Blending** (`color.blood`): RGBA8 `Color`, hex/float constructors, `fade`, `lerp`, `tint`, little-endian ABGR `u32` packing, fast integer `blend_packed` with `BlendMode` (`Alpha`, `Additive`, `Multiply`, `Replace`), raylib-style palette constants + `BLOOD` (`#B91C1C`).
 - **2D Math & Camera** (`math2d.blood`): `Vec2`, `Rect`, `Circle`, `Camera2D` (`world_to_screen`, `screen_to_world`), scalar helpers.
 - **2D Collision** (`collision.blood`): `check_collision_recs`, `check_collision_circles`, `check_collision_circle_rec`, `check_collision_point_rec`, `check_collision_point_circle`, `check_collision_point_triangle`, `check_collision_lines`, `get_collision_rec`.
-- **Input** (`input.blood`): 128-slot keyboard state with punctuation/navigation keys, stable `Key.from_id` (`event.code` mapping), blur-safe `clear_held`, `mouse_moved` tracking, text character queue, and W3C Gamepad API buttons/axes.
+- **Input** (`input.blood`): 128-slot keyboard state with punctuation/navigation keys, stable `Key.from_id` (`event.code` mapping), blur-safe `clear_held`, `mouse_moved` tracking, multi-touch (`TouchPoint`, `set_touch`, `touch_pos`, `touch_delta`, `was_tapped`), text character queue, and W3C Gamepad API buttons/axes.
 - **Timing & RNG** (`time.blood`): `FrameInfo`, `FixedStep` accumulator, deterministic SplitMix64 `Rng`.
 - **Images, Assets & Textures** (`image.blood`): RGBA8 `Image` with pure-Blood PNG/JPEG/GIF/WebP/BMP/QOI/PPM/TGA/TIFF decoding & PNG encoding via Blood's `image` package, `Image.from_ascii_art`, error-returning `Image.from_rgba` (no trap), procedural helpers, `TextureId`, `TextureStore`.
 - **Sprites & Tilemaps** (`sprite.blood`): `SpriteSheet`, `SpriteAnim`, and view-culled `Tilemap`.

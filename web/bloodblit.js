@@ -98,6 +98,8 @@ export async function startBloodblit(wasmUrl, canvas, options = {}) {
   canvas.width = width
   canvas.height = height
   canvas.style.touchAction = 'none'
+  canvas.style.userSelect = 'none'
+  canvas.style.webkitUserSelect = 'none'
 
   const ctx = canvas.getContext('2d', { alpha: false })
   if (!ctx) throw new Error('Could not acquire 2D canvas context')
@@ -220,13 +222,16 @@ export async function startBloodblit(wasmUrl, canvas, options = {}) {
   }
 
   function applyScale() {
-    if (!integerScale) return
     const isFull = document.fullscreenElement === canvas || document.fullscreenElement === canvas.parentElement
-    const maxW = isFull ? window.innerWidth : Math.max(1, window.innerWidth - 64)
-    const maxH = isFull ? window.innerHeight : Math.max(1, window.innerHeight - 140)
-    const scale = Math.max(1, Math.floor(Math.min(maxW / width, maxH / height)))
-    canvas.style.width = `${width * scale}px`
-    canvas.style.height = `${height * scale}px`
+    const narrow = window.innerWidth < 680
+    const maxW = isFull ? window.innerWidth : Math.max(1, window.innerWidth - (narrow ? 16 : 64))
+    const maxH = isFull ? window.innerHeight : Math.max(1, window.innerHeight - (narrow ? 110 : 140))
+    const fitScale = Math.min(maxW / width, maxH / height)
+    const scale = integerScale && fitScale >= 1
+      ? Math.floor(fitScale)
+      : Math.max(0.1, fitScale)
+    canvas.style.width = `${Math.floor(width * scale)}px`
+    canvas.style.height = `${Math.floor(height * scale)}px`
   }
 
   function toCanvasPos(ev) {
@@ -273,22 +278,83 @@ export async function startBloodblit(wasmUrl, canvas, options = {}) {
 
   function onPointerMove(ev) {
     const [x, y] = toCanvasPos(ev)
-    e.bb_mouse_move(handle, x, y)
+    if (ev.pointerType === 'touch') {
+      ev.preventDefault()
+      if (typeof e.bb_touch === 'function') {
+        e.bb_touch(handle, ev.pointerId | 0, 1, x, y)
+      }
+      e.bb_mouse_move(handle, x, y)
+    } else {
+      e.bb_mouse_move(handle, x, y)
+    }
   }
 
   function onPointerDown(ev) {
+    ev.preventDefault()
     ensureAudio()
+    try {
+      canvas.setPointerCapture?.(ev.pointerId)
+    } catch (_err) {
+      // Synthetic or unsupported pointer capture
+    }
     const [x, y] = toCanvasPos(ev)
-    e.bb_mouse_move(handle, x, y)
-    e.bb_mouse_button(handle, ev.button, 1)
+    if (ev.pointerType === 'touch') {
+      if (typeof e.bb_touch === 'function') {
+        e.bb_touch(handle, ev.pointerId | 0, 1, x, y)
+      }
+      e.bb_mouse_move(handle, x, y)
+      e.bb_mouse_button(handle, 0, 1)
+    } else {
+      e.bb_mouse_move(handle, x, y)
+      e.bb_mouse_button(handle, ev.button, 1)
+    }
   }
 
   function onPointerUp(ev) {
-    e.bb_mouse_button(handle, ev.button, 0)
+    try {
+      canvas.releasePointerCapture?.(ev.pointerId)
+    } catch (_err) {
+      // Ignore if not captured
+    }
+    const [x, y] = toCanvasPos(ev)
+    if (ev.pointerType === 'touch') {
+      if (typeof e.bb_touch === 'function') {
+        e.bb_touch(handle, ev.pointerId | 0, 0, x, y)
+      }
+      e.bb_mouse_button(handle, 0, 0)
+    } else {
+      e.bb_mouse_button(handle, ev.button, 0)
+    }
   }
 
   function onPointerCancel(ev) {
-    e.bb_mouse_button(handle, ev.button ?? 0, 0)
+    try {
+      canvas.releasePointerCapture?.(ev.pointerId)
+    } catch (_err) {
+      // Ignore if not captured
+    }
+    const [x, y] = toCanvasPos(ev)
+    if (ev.pointerType === 'touch') {
+      if (typeof e.bb_touch === 'function') {
+        e.bb_touch(handle, ev.pointerId | 0, 0, x, y)
+      }
+      e.bb_mouse_button(handle, 0, 0)
+    } else {
+      e.bb_mouse_button(handle, ev.button ?? 0, 0)
+    }
+  }
+
+  function onTouchStart(ev) {
+    ev.preventDefault()
+    ensureAudio()
+  }
+
+  function onTouchMove(ev) {
+    ev.preventDefault()
+  }
+
+  function onContextMenu(ev) {
+    ev.preventDefault()
   }
 
   function onWheel(ev) {
@@ -300,12 +366,16 @@ export async function startBloodblit(wasmUrl, canvas, options = {}) {
   window.addEventListener('keyup', onKeyUp)
   window.addEventListener('blur', onBlur)
   window.addEventListener('resize', applyScale)
+  window.addEventListener('orientationchange', applyScale)
   document.addEventListener('visibilitychange', onVisibilityChange)
   document.addEventListener('fullscreenchange', applyScale)
   canvas.addEventListener('pointermove', onPointerMove)
   canvas.addEventListener('pointerdown', onPointerDown)
   canvas.addEventListener('pointerup', onPointerUp)
   canvas.addEventListener('pointercancel', onPointerCancel)
+  canvas.addEventListener('touchstart', onTouchStart, { passive: false })
+  canvas.addEventListener('touchmove', onTouchMove, { passive: false })
+  canvas.addEventListener('contextmenu', onContextMenu)
   canvas.addEventListener('wheel', onWheel, { passive: false })
 
   applyScale()
@@ -419,12 +489,16 @@ export async function startBloodblit(wasmUrl, canvas, options = {}) {
     window.removeEventListener('keyup', onKeyUp)
     window.removeEventListener('blur', onBlur)
     window.removeEventListener('resize', applyScale)
+    window.removeEventListener('orientationchange', applyScale)
     document.removeEventListener('visibilitychange', onVisibilityChange)
     document.removeEventListener('fullscreenchange', applyScale)
     canvas.removeEventListener('pointermove', onPointerMove)
     canvas.removeEventListener('pointerdown', onPointerDown)
     canvas.removeEventListener('pointerup', onPointerUp)
     canvas.removeEventListener('pointercancel', onPointerCancel)
+    canvas.removeEventListener('touchstart', onTouchStart)
+    canvas.removeEventListener('touchmove', onTouchMove)
+    canvas.removeEventListener('contextmenu', onContextMenu)
     canvas.removeEventListener('wheel', onWheel)
     if (audioNode) audioNode.disconnect()
     if (audioCtx) audioCtx.close()

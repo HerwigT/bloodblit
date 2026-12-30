@@ -63,6 +63,10 @@ pub fn WebSurface.add_mouse_wheel(mut s: WebSurface, delta: f32) {
     s.ctx.input.add_mouse_wheel(delta)
 }
 
+pub fn WebSurface.set_touch(mut s: WebSurface, id: i32, active: bool, x: f32, y: f32) {
+    s.ctx.input.set_touch(id, active, bloodblit.Vec2.new(x, y))
+}
+
 pub fn WebSurface.set_gamepad(
     mut s: WebSurface,
     connected: bool,
@@ -179,6 +183,12 @@ pub fn host_mouse_wheel<G: std.Storable>(handle: u64, delta: f32) {
     let .Some(h) = std.hot.try_box_take<WebHost<G>>(handle) else { return }
     defer { std.hot.box_put<WebHost<G>>(handle, move h) }
     h.surface.add_mouse_wheel(delta)
+}
+
+pub fn host_touch<G: std.Storable>(handle: u64, id: i32, active: u32, x: f32, y: f32) {
+    let .Some(h) = std.hot.try_box_take<WebHost<G>>(handle) else { return }
+    defer { std.hot.box_put<WebHost<G>>(handle, move h) }
+    h.surface.set_touch(id, active != 0u32, x, y)
 }
 
 pub fn host_gamepad<G: std.Storable>(
