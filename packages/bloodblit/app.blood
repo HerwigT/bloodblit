@@ -1,0 +1,57 @@
+/// Shared application configuration and deterministic `HeadlessRunner` for testing games.
+namespace bloodblit
+
+/// Window and loop configuration shared by desktop and web hosts.
+pub struct AppConfig {
+    pub title: str = "bloodblit"
+    pub width: u32 = 640u32
+    pub height: u32 = 480u32
+    pub target_fps: u32 = 60u32
+    pub resizable: bool = false
+}
+
+/// Drives any `bloodblit` game without a window or GPU, ideal for deterministic tests.
+pub struct HeadlessRunner {
+    pub input: Input = Input.new()
+    pub draw_list: DrawList
+    pub fb: Framebuffer
+    pub elapsed: f64 = 0.0
+    pub frame: u64 = 0u64
+}
+
+pub fn HeadlessRunner.new(width: u32, height: u32) -> HeadlessRunner {
+    HeadlessRunner {
+        input: Input.new()
+        draw_list: DrawList.new(width, height)
+        fb: Framebuffer.new(width, height)
+        elapsed: 0.0
+        frame: 0u64
+    }
+}
+
+/// Advances one frame: calls `update`, then `draw`, then rasterizes into `runner.fb`.
+pub fn HeadlessRunner.step<S>(
+    mut runner: HeadlessRunner,
+    dt: f32,
+    mut state: S,
+    textures: TextureStore,
+    update: |mut S, Input, FrameInfo| -> bool from { update },
+    draw: |S, mut DrawList| -> () from { draw },
+) -> bool {
+    let info = FrameInfo {
+        dt
+        elapsed: runner.elapsed
+        frame: runner.frame
+        fps: if dt > 0.0001 { 1.0 / dt } else { 0.0 }
+        width: runner.fb.width
+        height: runner.fb.height
+    }
+    let keep_going = update(mut state, runner.input, info)
+    runner.draw_list.reset(runner.fb.width, runner.fb.height)
+    draw(state, mut runner.draw_list)
+    render(runner.draw_list, textures, mut runner.fb)
+    runner.elapsed = runner.elapsed + dt.to_f64()
+    runner.frame += 1u64
+    runner.input.begin_frame()
+    keep_going
+}

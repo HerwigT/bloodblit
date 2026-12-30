@@ -1,0 +1,68 @@
+/// Raylib-style 2D collision detection helpers.
+namespace bloodblit
+
+/// Returns true if two axis-aligned rectangles overlap.
+pub fn check_collision_recs(a: Rect, b: Rect) -> bool {
+    a.overlaps(b)
+}
+
+/// Returns true if two circles overlap or touch.
+pub fn check_collision_circles(c1: Vec2, r1: f32, c2: Vec2, r2: f32) -> bool {
+    if r1 < 0.0 || r2 < 0.0 { return false }
+    let r = r1 + r2
+    c1.sub(c2).len_sq() <= r * r
+}
+
+/// Returns true if a circle and an axis-aligned rectangle overlap or touch.
+pub fn check_collision_circle_rec(center: Vec2, radius: f32, rec: Rect) -> bool {
+    if radius < 0.0 { return false }
+    let cx = clamp_f32(center.x, rec.x, rec.x + rec.w)
+    let cy = clamp_f32(center.y, rec.y, rec.y + rec.h)
+    let dx = center.x - cx
+    let dy = center.y - cy
+    dx * dx + dy * dy <= radius * radius
+}
+
+/// Returns true if point `p` lies inside rectangle `rec`.
+pub fn check_collision_point_rec(p: Vec2, rec: Rect) -> bool {
+    rec.contains_point(p)
+}
+
+/// Returns true if point `p` lies inside or on the circle `(center, radius)`.
+pub fn check_collision_point_circle(p: Vec2, center: Vec2, radius: f32) -> bool {
+    if radius < 0.0 { return false }
+    p.sub(center).len_sq() <= radius * radius
+}
+
+/// Returns true if point `p` lies inside or on triangle `(a, b, c)`.
+pub fn check_collision_point_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
+    let alpha = ((b.y - c.y) * (p.x - c.x) + (c.x - b.x) * (p.y - c.y))
+    let beta = ((c.y - a.y) * (p.x - c.x) + (a.x - c.x) * (p.y - c.y))
+    let denom = ((b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y))
+    if std.f32.abs(denom) < 0.000001 { return false }
+    let u = alpha / denom
+    let v = beta / denom
+    let w = 1.0 - u - v
+    u >= 0.0 && v >= 0.0 && w >= 0.0
+}
+
+/// Returns the intersection point of segments `[p1, p2]` and `[p3, p4]`, if any.
+pub fn check_collision_lines(p1: Vec2, p2: Vec2, p3: Vec2, p4: Vec2) -> Option<Vec2> {
+    let d1 = p2.sub(p1)
+    let d2 = p4.sub(p3)
+    let denom = d1.cross(d2)
+    if std.f32.abs(denom) < 0.000001 { return Option<Vec2>.None }
+    let diff = p3.sub(p1)
+    let t = diff.cross(d2) / denom
+    let u = diff.cross(d1) / denom
+    if t >= 0.0 && t <= 1.0 && u >= 0.0 && u <= 1.0 {
+        .Some(p1.add(d1.scale(t)))
+    } else {
+        Option<Vec2>.None
+    }
+}
+
+/// Returns the overlapping region of `a` and `b`, if any.
+pub fn get_collision_rec(a: Rect, b: Rect) -> Option<Rect> {
+    Rect.intersection(a, b)
+}

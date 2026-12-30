@@ -1,0 +1,119 @@
+name: CI
+
+on: [push, pull_request]
+
+env:
+  BLOOD_VERSION: "0.0.28"
+
+jobs:
+  linux-and-wasm:
+    name: Linux x86_64 & Wasm32
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install lld and Blood v0.0.28
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lld clang
+          mkdir -p "$HOME/.local/blood"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          archive="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          curl -fsSL "$base/$archive" -o "$tmp/$archive"
+          curl -fsSL "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
+          (cd "$tmp" && grep "  $archive\$" SHA256SUMS.txt > archive.sha256 && sha256sum -c archive.sha256)
+          tar -xzf "$tmp/$archive" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+          "$HOME/.local/blood/blood" --version
+
+      - name: Lock, check, test, build native & wasm32
+        run: |
+          set -uo pipefail
+          run_step() {
+            local label="$1"
+            shift
+            echo "::group::$label"
+            local log
+            log=$(mktemp)
+            "$@" >"$log" 2>&1
+            local rc=$?
+            cat "$log"
+            echo "::endgroup::"
+            if [ "$rc" -ne 0 ]; then
+              echo "::error title=${label} failed (exit ${rc})::--- output follows ---"
+              head -n 60 "$log" | while IFS= read -r line; do
+                esc="${line//%/%25}"
+                esc="${esc//$'\r'/}"
+                echo "::error::${esc}"
+              done
+              rm -f "$log"
+              exit "$rc"
+            fi
+            rm -f "$log"
+          }
+
+          run_step "blood pkg lock" blood pkg lock
+          run_step "blood check" blood check
+          run_step "blood test" blood test
+          run_step "blood build brickout_desktop" blood build brickout_desktop.main -o /tmp/brickout-desktop
+          run_step "blood build brickout_wasm" blood build brickout_wasm --target wasm32 --emit cdylib -o web/brickout.wasm
+          run_step "node wasm smoke test" node scripts/test_wasm.mjs web/brickout.wasm
+
+  macos:
+    name: macOS arm64
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood v0.0.28
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/blood"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          archive="blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          curl -fsSL "$base/$archive" -o "$tmp/$archive"
+          curl -fsSL "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
+          (cd "$tmp" && grep "  $archive\$" SHA256SUMS.txt > archive.sha256 && shasum -a 256 -c archive.sha256)
+          tar -xzf "$tmp/$archive" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+          "$HOME/.local/blood/blood" --version
+
+      - name: Lock, check, test, build native
+        run: |
+          set -uo pipefail
+          run_step() {
+            local label="$1"
+            shift
+            echo "::group::$label"
+            local log
+            log=$(mktemp)
+            "$@" >"$log" 2>&1
+            local rc=$?
+            cat "$log"
+            echo "::endgroup::"
+            if [ "$rc" -ne 0 ]; then
+              echo "::error title=${label} failed (exit ${rc})::--- output follows ---"
+              head -n 60 "$log" | while IFS= read -r line; do
+                esc="${line//%/%25}"
+                esc="${esc//$'\r'/}"
+                echo "::error::${esc}"
+              done
+              rm -f "$log"
+              exit "$rc"
+            fi
+            rm -f "$log"
+          }
+
+          run_step "blood pkg lock" blood pkg lock
+          run_step "blood check" blood check
+          run_step "blood test" blood test
+          run_step "blood build brickout_desktop" blood build brickout_desktop.main -o /tmp/brickout-desktop

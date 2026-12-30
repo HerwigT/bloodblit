@@ -1,0 +1,11 @@
+Workspace {
+    toolchain: "0.0.28"
+    members: [
+        "packages/bloodblit",
+        "packages/bloodblit_desktop",
+        "packages/bloodblit_web",
+        "examples/brickout",
+        "examples/brickout_desktop",
+        "examples/brickout_wasm",
+    ]
+}

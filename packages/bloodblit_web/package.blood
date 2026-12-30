@@ -1,0 +1,9 @@
+/// Pure-Blood WebAssembly host adapter for `bloodblit` (`caps: []`, zero FFI).
+Package {
+    name: "bloodblit_web"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "bloodblit" }
+    ]
+}

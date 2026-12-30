@@ -1,0 +1,417 @@
+/// Brickout — a juicy 2D arcade brick-breaker showcasing `bloodblit`.
+/// Runs unchanged on macOS, Linux, WebAssembly (`wasm32`), and headless tests.
+namespace brickout
+
+pub const WORLD_W: f32 = 640.0
+pub const WORLD_H: f32 = 480.0
+pub const BRICK_ROWS: u32 = 5u32
+pub const BRICK_COLS: u32 = 10u32
+pub const BRICK_PAD: f32 = 6.0
+pub const BRICK_TOP: f32 = 68.0
+pub const BRICK_LEFT: f32 = 22.0
+pub const BRICK_W: f32 = 54.0
+pub const BRICK_H: f32 = 22.0
+pub const PADDLE_W: f32 = 96.0
+pub const PADDLE_H: f32 = 14.0
+pub const PADDLE_Y: f32 = 438.0
+pub const BALL_RADIUS: f32 = 8.0
+
+pub const SFX_HIT: u32 = 0u32
+pub const SFX_BRICK: u32 = 1u32
+pub const SFX_LAUNCH: u32 = 2u32
+pub const SFX_LOSE: u32 = 3u32
+
+@derive(Eq, Copy, Show)
+pub enum Phase {
+    Ready
+    Playing
+    Won
+    GameOver
+}
+
+@derive(Copy)
+pub struct Brick {
+    pub rect: bloodblit.Rect
+    pub hp: u8
+    pub max_hp: u8
+    pub points: u32
+    pub color: bloodblit.Color
+}
+
+@derive(Copy)
+pub struct Particle {
+    pub pos: bloodblit.Vec2 = bloodblit.Vec2.ZERO
+    pub vel: bloodblit.Vec2 = bloodblit.Vec2.ZERO
+    pub life: f32 = 0.0
+    pub max_life: f32 = 0.4
+    pub size: f32 = 4.0
+    pub color: bloodblit.Color = bloodblit.WHITE
+}
+
+/// Complete mutable state of one Brickout game session.
+pub struct GameState {
+    pub phase: Phase = .Ready
+    pub score: u32 = 0u32
+    pub lives: u32 = 3u32
+    pub paddle_x: f32 = (WORLD_W - PADDLE_W) * 0.5
+    pub ball_pos: bloodblit.Vec2 = bloodblit.Vec2.new(WORLD_W * 0.5, PADDLE_Y - BALL_RADIUS - 2.0)
+    pub ball_vel: bloodblit.Vec2 = bloodblit.Vec2.new(210.0, -290.0)
+    pub bricks: Vec<Brick> = []
+    pub particles: Vec<Particle> = []
+    pub ball_tex: bloodblit.TextureId = bloodblit.TextureId.NONE
+    pub shake: f32 = 0.0
+    pub rng: bloodblit.Rng = bloodblit.Rng.from_seed(0xC0FFEE_2026u64)
+    pub pending_sfx: Option<u32> = Option<u32>.None
+    pub last_mouse_x: f32 = WORLD_W * 0.5
+}
+
+priv fn row_color(row: u32) -> bloodblit.Color {
+    match row {
+        0u32 => bloodblit.BLOOD
+        1u32 => bloodblit.ORANGE
+        2u32 => bloodblit.GOLD
+        3u32 => bloodblit.GREEN
+        _ => bloodblit.SKYBLUE
+    }
+}
+
+priv fn build_bricks() -> Vec<Brick> {
+    let bricks: Vec<Brick> = []
+    for r in 0u32..BRICK_ROWS {
+        let hp: u8 = if r == 0u32 { 2u8 } else { 1u8 }
+        let points: u32 = (BRICK_ROWS - r) * 100u32
+        let color = row_color(r)
+        for c in 0u32..BRICK_COLS {
+            let x = BRICK_LEFT + c.to_f32() * (BRICK_W + BRICK_PAD)
+            let y = BRICK_TOP + r.to_f32() * (BRICK_H + BRICK_PAD)
+            bricks.push(Brick {
+                rect: bloodblit.Rect.new(x, y, BRICK_W, BRICK_H)
+                hp
+                max_hp: hp
+                points
+                color
+            })
+        }
+    }
+    bricks
+}
+
+/// Builds the procedural sprite textures used by Brickout.
+pub fn create_textures() -> (bloodblit.TextureStore, bloodblit.TextureId) {
+    let store = bloodblit.TextureStore.new()
+    let ball_img = bloodblit.Image.circle_sprite(16u32, bloodblit.RAYWHITE, bloodblit.BLOOD)
+    // Add a crisp specular highlight dot
+    ball_img.set_pixel(5u32, 5u32, bloodblit.WHITE)
+    ball_img.set_pixel(6u32, 5u32, bloodblit.WHITE)
+    ball_img.set_pixel(5u32, 6u32, bloodblit.WHITE)
+    let ball_tex = store.add(move ball_img)
+    (store, ball_tex)
+}
+
+/// Builds the procedural retro sound bank matching `SFX_*` IDs.
+pub fn create_sounds() -> Vec<bloodblit.Sound> {
+    let sounds: Vec<bloodblit.Sound> = []
+    sounds.push(bloodblit.Sound.sfx_hit())
+    sounds.push(bloodblit.Sound.sfx_coin())
+    sounds.push(bloodblit.Sound.sfx_jump())
+    sounds.push(bloodblit.Sound.sfx_explosion())
+    sounds
+}
+
+pub fn GameState.new(ball_tex: bloodblit.TextureId) -> GameState {
+    GameState {
+        bricks: build_bricks()
+        ball_tex
+    }
+}
+
+pub fn GameState.reset(mut s: GameState) {
+    s.phase = .Ready
+    s.score = 0u32
+    s.lives = 3u32
+    s.paddle_x = (WORLD_W - PADDLE_W) * 0.5
+    s.ball_pos = bloodblit.Vec2.new(WORLD_W * 0.5, PADDLE_Y - BALL_RADIUS - 2.0)
+    s.ball_vel = bloodblit.Vec2.new(210.0, -290.0)
+    s.bricks = build_bricks()
+    s.particles.clear()
+    s.shake = 0.0
+    s.pending_sfx = Option<u32>.None
+}
+
+priv fn spawn_burst(mut s: GameState, center: bloodblit.Vec2, color: bloodblit.Color, count: u32) {
+    for _ in 0u32..count {
+        if s.particles.len() < 128u64 {
+            let angle = s.rng.range_f32(0.0, bloodblit.TAU)
+            let speed = s.rng.range_f32(60.0, 220.0)
+            let life = s.rng.range_f32(0.18, 0.45)
+            s.particles.push(Particle {
+                pos: center
+                vel: bloodblit.Vec2.new(std.f32.cos(angle) * speed, std.f32.sin(angle) * speed)
+                life
+                max_life: life
+                size: s.rng.range_f32(3.0, 6.0)
+                color
+            })
+        }
+    }
+}
+
+priv fn living_bricks(s: GameState) -> u32 {
+    let n: u32 = 0u32
+    for i in 0u64..s.bricks.len() {
+        if s.bricks[i].hp > 0u8 { n += 1u32 }
+    }
+    n
+}
+
+priv fn queue_sfx(mut s: GameState, id: u32) {
+    s.pending_sfx = .Some(id)
+}
+
+/// Consumes any SFX triggered during the last `update` tick.
+pub fn GameState.take_sfx(mut s: GameState) -> Option<u32> {
+    let out = s.pending_sfx
+    s.pending_sfx = Option<u32>.None
+    out
+}
+
+/// Advances Brickout by one frame. Returns `false` if the user pressed Escape.
+pub fn update(mut s: GameState, input: bloodblit.Input, info: bloodblit.FrameInfo) -> bool {
+    if input.is_key_pressed(.Escape) { return false }
+    let dt = info.dt
+
+    // Update particles and screen shake decay
+    s.shake = bloodblit.approach_f32(s.shake, 0.0, dt * 28.0)
+    let write_i: u64 = 0u64
+    for i in 0u64..s.particles.len() {
+        let p = s.particles[i]
+        p.life = p.life - dt
+        if p.life > 0.0 {
+            p.pos = p.pos.add(p.vel.scale(dt))
+            p.vel.y = p.vel.y + 320.0 * dt
+            s.particles[write_i] = p
+            write_i += 1u64
+        }
+    }
+    s.particles.truncate(write_i)
+
+    // Restart on R
+    if input.is_key_pressed(.R) {
+        s.reset()
+        return true
+    }
+
+    // Paddle control (keyboard OR mouse movement)
+    let paddle_speed: f32 = 420.0
+    if input.is_key_down(.Left) || input.is_key_down(.A) {
+        s.paddle_x = s.paddle_x - paddle_speed * dt
+    }
+    if input.is_key_down(.Right) || input.is_key_down(.D) {
+        s.paddle_x = s.paddle_x + paddle_speed * dt
+    }
+    let scale_x = if info.width > 0u32 { WORLD_W / info.width.to_f32() } else { 1.0 }
+    let mx = input.mouse_pos().x * scale_x
+    if std.f32.abs(mx - s.last_mouse_x) > 0.5 {
+        s.last_mouse_x = mx
+        s.paddle_x = mx - PADDLE_W * 0.5
+    }
+    s.paddle_x = bloodblit.clamp_f32(s.paddle_x, 8.0, WORLD_W - PADDLE_W - 8.0)
+
+    match s.phase {
+        .Ready => {
+            s.ball_pos = bloodblit.Vec2.new(s.paddle_x + PADDLE_W * 0.5, PADDLE_Y - BALL_RADIUS - 2.0)
+            if input.is_key_pressed(.Space) || input.is_mouse_pressed(.Left) {
+                s.phase = .Playing
+                let dir = if s.rng.chance(0.5) { 1.0 } else { -1.0 }
+                s.ball_vel = bloodblit.Vec2.new(190.0 * dir, -300.0)
+                queue_sfx(mut s, SFX_LAUNCH)
+            }
+        }
+        .Playing => {
+            s.ball_pos = s.ball_pos.add(s.ball_vel.scale(dt))
+
+            // Wall bounces
+            if s.ball_pos.x - BALL_RADIUS < 8.0 {
+                s.ball_pos.x = 8.0 + BALL_RADIUS
+                s.ball_vel.x = std.f32.abs(s.ball_vel.x)
+                queue_sfx(mut s, SFX_HIT)
+            } else if s.ball_pos.x + BALL_RADIUS > WORLD_W - 8.0 {
+                s.ball_pos.x = WORLD_W - 8.0 - BALL_RADIUS
+                s.ball_vel.x = -std.f32.abs(s.ball_vel.x)
+                queue_sfx(mut s, SFX_HIT)
+            }
+            if s.ball_pos.y - BALL_RADIUS < 44.0 {
+                s.ball_pos.y = 44.0 + BALL_RADIUS
+                s.ball_vel.y = std.f32.abs(s.ball_vel.y)
+                queue_sfx(mut s, SFX_HIT)
+            }
+
+            // Paddle bounce with angle control
+            let paddle = bloodblit.Rect.new(s.paddle_x, PADDLE_Y, PADDLE_W, PADDLE_H)
+            if s.ball_vel.y > 0.0 && bloodblit.check_collision_circle_rec(s.ball_pos, BALL_RADIUS, paddle) {
+                let hit_offset = bloodblit.clamp_f32(
+                    (s.ball_pos.x - (s.paddle_x + PADDLE_W * 0.5)) / (PADDLE_W * 0.5),
+                    -1.0,
+                    1.0,
+                )
+                let speed = bloodblit.min_f32(520.0, s.ball_vel.len() + 6.0)
+                let angle = hit_offset * 1.05 - bloodblit.PI * 0.5
+                s.ball_vel = bloodblit.Vec2.new(std.f32.cos(angle) * speed, std.f32.sin(angle) * speed)
+                s.ball_pos.y = PADDLE_Y - BALL_RADIUS - 1.0
+                s.shake = 2.0
+                queue_sfx(mut s, SFX_HIT)
+            }
+
+            // Brick collisions
+            for i in 0u64..s.bricks.len() {
+                if s.bricks[i].hp > 0u8 {
+                    let b = s.bricks[i]
+                    if bloodblit.check_collision_circle_rec(s.ball_pos, BALL_RADIUS, b.rect) {
+                        let center = b.rect.center()
+                        let dx = (s.ball_pos.x - center.x) / (b.rect.w * 0.5)
+                        let dy = (s.ball_pos.y - center.y) / (b.rect.h * 0.5)
+                        if std.f32.abs(dx) > std.f32.abs(dy) {
+                            s.ball_vel.x = -s.ball_vel.x
+                        } else {
+                            s.ball_vel.y = -s.ball_vel.y
+                        }
+                        s.bricks[i].hp = s.bricks[i].hp - 1u8
+                        if s.bricks[i].hp == 0u8 {
+                            s.score = s.score + b.points
+                            spawn_burst(mut s, center, b.color, 10u32)
+                            s.shake = 4.0
+                        } else {
+                            spawn_burst(mut s, center, bloodblit.WHITE, 5u32)
+                            s.shake = 2.5
+                        }
+                        queue_sfx(mut s, SFX_BRICK)
+                        break
+                    }
+                }
+            }
+
+            if living_bricks(s) == 0u32 {
+                s.phase = .Won
+            }
+
+            // Ball lost below bottom edge
+            if s.ball_pos.y - BALL_RADIUS > WORLD_H {
+                if s.lives > 1u32 {
+                    s.lives = s.lives - 1u32
+                    s.phase = .Ready
+                    s.shake = 6.0
+                } else {
+                    s.lives = 0u32
+                    s.phase = .GameOver
+                    s.shake = 8.0
+                }
+                queue_sfx(mut s, SFX_LOSE)
+            }
+        }
+        _ => {
+            if input.is_key_pressed(.Space) || input.is_key_pressed(.Enter) {
+                s.reset()
+            }
+        }
+    }
+    true
+}
+
+/// Draws the Brickout frame using `bloodblit`'s raylib-style immediate-mode API.
+pub fn draw(s: GameState, mut dl: bloodblit.DrawList) {
+    let sx = dl.width.to_f32() / WORLD_W
+    let sy = dl.height.to_f32() / WORLD_H
+    let zoom = bloodblit.min_f32(sx, sy)
+    let off_x = (dl.width.to_f32() - WORLD_W * zoom) * 0.5
+    let off_y = (dl.height.to_f32() - WORLD_H * zoom) * 0.5
+
+    // Subtle deterministic shake offset derived from shake magnitude
+    let shake_x = std.f32.sin(s.shake * 19.3) * s.shake * zoom
+    let shake_y = std.f32.cos(s.shake * 23.7) * s.shake * zoom
+
+    let bg = bloodblit.Color.from_hex(0x11131Au32)
+    let wall = bloodblit.Color.from_hex(0x272D3Bu32)
+    let hud_bg = bloodblit.Color.from_hex(0x181C26u32)
+    dl.clear(bg)
+
+    let cam = bloodblit.Camera2D {
+        offset: bloodblit.Vec2.new(off_x + shake_x, off_y + shake_y)
+        target: bloodblit.Vec2.ZERO
+        rotation_deg: 0.0
+        zoom
+    }
+    dl.begin_mode_2d(cam)
+
+    // Arena frame & HUD bar
+    dl.draw_rect(0.0, 0.0, WORLD_W, 44.0, hud_bg)
+    dl.draw_rect(0.0, 44.0, 8.0, WORLD_H - 44.0, wall)
+    dl.draw_rect(WORLD_W - 8.0, 44.0, 8.0, WORLD_H - 44.0, wall)
+    dl.draw_rect(0.0, 42.0, WORLD_W, 2.0, bloodblit.BLOOD)
+
+    // Bricks
+    for i in 0u64..s.bricks.len() {
+        let b = s.bricks[i]
+        if b.hp > 0u8 {
+            let tint = if b.hp < b.max_hp {
+                bloodblit.Color.lerp(b.color, bloodblit.DARKGRAY, 0.4)
+            } else {
+                b.color
+            }
+            dl.draw_rect_rounded(b.rect, 4.0, tint)
+            // Top glossy bevel strip
+            dl.draw_rect(b.rect.x + 4.0, b.rect.y + 3.0, b.rect.w - 8.0, 3.0, bloodblit.WHITE.fade(0.35))
+        }
+    }
+
+    // Paddle
+    let paddle = bloodblit.Rect.new(s.paddle_x, PADDLE_Y, PADDLE_W, PADDLE_H)
+    dl.draw_rect_rounded(paddle, 6.0, bloodblit.RAYWHITE)
+    dl.draw_rect(paddle.x + 10.0, paddle.y + 3.0, paddle.w - 20.0, 3.0, bloodblit.BLOOD)
+
+    // Ball (procedural texture if available, fallback circle)
+    if s.ball_tex.is_valid() {
+        dl.draw_texture(
+            s.ball_tex,
+            s.ball_pos.x - BALL_RADIUS,
+            s.ball_pos.y - BALL_RADIUS,
+            bloodblit.Vec2.new(BALL_RADIUS * 2.0, BALL_RADIUS * 2.0),
+            bloodblit.WHITE,
+        )
+    } else {
+        dl.draw_circle_v(s.ball_pos, BALL_RADIUS, bloodblit.RAYWHITE)
+    }
+
+    // Particles
+    for i in 0u64..s.particles.len() {
+        let p = s.particles[i]
+        let alpha = bloodblit.clamp_f32(p.life / p.max_life, 0.0, 1.0)
+        dl.draw_rect(p.pos.x - p.size * 0.5, p.pos.y - p.size * 0.5, p.size, p.size, p.color.fade(alpha))
+    }
+
+    // HUD
+    dl.draw_text("SCORE ${s.score}", 18.0, 14.0, 16.0, bloodblit.RAYWHITE)
+    dl.draw_text("LIVES ${s.lives}", WORLD_W - 144.0, 14.0, 16.0, bloodblit.GOLD)
+    dl.draw_text_centered("BLOODBLIT", WORLD_W * 0.5, 16.0, 12.0, bloodblit.BLOOD)
+
+    match s.phase {
+        .Ready => {
+            dl.draw_text_centered("PRESS SPACE TO LAUNCH", WORLD_W * 0.5, 290.0, 16.0, bloodblit.RAYWHITE)
+            dl.draw_text_centered("ARROWS / A-D / MOUSE", WORLD_W * 0.5, 318.0, 10.0, bloodblit.LIGHTGRAY)
+        }
+        .Won => {
+            dl.draw_rect(140.0, 220.0, 360.0, 96.0, bloodblit.BLACK.fade(0.75))
+            dl.draw_rect_lines(bloodblit.Rect.new(140.0, 220.0, 360.0, 96.0), 2.0, bloodblit.GOLD)
+            dl.draw_text_centered("YOU WIN!", WORLD_W * 0.5, 240.0, 24.0, bloodblit.GOLD)
+            dl.draw_text_centered("PRESS R OR SPACE", WORLD_W * 0.5, 280.0, 12.0, bloodblit.RAYWHITE)
+        }
+        .GameOver => {
+            dl.draw_rect(140.0, 220.0, 360.0, 96.0, bloodblit.BLACK.fade(0.75))
+            dl.draw_rect_lines(bloodblit.Rect.new(140.0, 220.0, 360.0, 96.0), 2.0, bloodblit.BLOOD)
+            dl.draw_text_centered("GAME OVER", WORLD_W * 0.5, 240.0, 24.0, bloodblit.BLOOD)
+            dl.draw_text_centered("PRESS R OR SPACE", WORLD_W * 0.5, 280.0, 12.0, bloodblit.RAYWHITE)
+        }
+        .Playing => {}
+    }
+
+    dl.end_mode_2d()
+}

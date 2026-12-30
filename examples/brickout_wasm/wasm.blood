@@ -1,0 +1,86 @@
+/// Zero-`unsafe` WebAssembly C-ABI exports for Brickout on `bloodblit`.
+/// Session state is held inside `std.hot` behind an opaque `u64` handle.
+namespace brickout_wasm
+
+struct Session {
+    surface: bloodblit.web.WebSurface
+    game: brickout.GameState
+}
+
+@export("bb_create")
+pub fn bb_create(width: u32, height: u32) -> u64 {
+    let surface = bloodblit.web.WebSurface.new(width, height)
+    let (textures, ball_tex) = brickout.create_textures()
+    surface.textures = move textures
+    surface.sounds = brickout.create_sounds()
+    let game = brickout.GameState.new(ball_tex)
+    let session = Session { surface: move surface, game: move game }
+    match std.hot.try_box_new<Session>(move session) {
+        .Ok(handle) => handle
+        .Err(_) => 0u64
+    }
+}
+
+@export("bb_key")
+pub fn bb_key(handle: u64, dom_code: u32, down: u32) {
+    let _ = std.hot.try_with_box_mut<Session, u32>(handle) { mut s =>
+        s.surface.set_dom_key(dom_code, down != 0u32)
+        1u32
+    }
+}
+
+@export("bb_mouse_move")
+pub fn bb_mouse_move(handle: u64, x: f32, y: f32) {
+    let _ = std.hot.try_with_box_mut<Session, u32>(handle) { mut s =>
+        s.surface.set_mouse_pos(x, y)
+        1u32
+    }
+}
+
+@export("bb_mouse_button")
+pub fn bb_mouse_button(handle: u64, button_ix: u32, down: u32) {
+    let _ = std.hot.try_with_box_mut<Session, u32>(handle) { mut s =>
+        s.surface.set_mouse_button(button_ix, down != 0u32)
+        1u32
+    }
+}
+
+@export("bb_mouse_wheel")
+pub fn bb_mouse_wheel(handle: u64, delta: f32) {
+    let _ = std.hot.try_with_box_mut<Session, u32>(handle) { mut s =>
+        s.surface.add_mouse_wheel(delta)
+        1u32
+    }
+}
+
+@export("bb_step")
+pub fn bb_step(handle: u64, dt_sec: f32, mut rgba_out: [u8]) -> u32 {
+    let res = std.hot.try_with_box_mut<Session, u32>(handle) { mut s =>
+        let written = s.surface.step_into(dt_sec, mut s.game, mut rgba_out, brickout.update, brickout.draw)
+        match s.game.take_sfx() {
+            .Some(sfx_id) => s.surface.mixer.play(sfx_id, 0.9, 1.0)
+            .None => {}
+        }
+        written
+    }
+    match res {
+        .Some(written) => written
+        .None => 0u32
+    }
+}
+
+@export("bb_audio")
+pub fn bb_audio(handle: u64, mut pcm_out: [f32]) -> u32 {
+    let res = std.hot.try_with_box_mut<Session, u32>(handle) { mut s =>
+        s.surface.fill_audio(mut pcm_out)
+    }
+    match res {
+        .Some(frames) => frames
+        .None => 0u32
+    }
+}
+
+@export("bb_destroy")
+pub fn bb_destroy(handle: u64) {
+    let _ = std.hot.try_box_drop<Session>(handle)
+}

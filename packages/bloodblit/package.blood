@@ -1,0 +1,8 @@
+/// Pure-Blood raylib-inspired 2D game development library.
+/// Zero FFI, zero unsafe, zero ambient capabilities — runs identically on macOS, Linux,
+/// headless tests, and WebAssembly (`wasm32`).
+Package {
+    name: "bloodblit"
+    version: "0.1.0"
+    caps: []
+}

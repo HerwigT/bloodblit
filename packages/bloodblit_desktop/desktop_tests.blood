@@ -1,0 +1,48 @@
+/// Headless tests for `bloodblit.desktop` input translation and `ui.Window.headless`.
+namespace bloodblit_desktop_tests
+
+test "map_ui_key and map_host_key translate game keys" {
+    assert bloodblit.desktop.map_ui_key(.Space) == .Space
+    assert bloodblit.desktop.map_ui_key(.Left) == .Left
+    assert bloodblit.desktop.map_ui_key(.Char { ch: 97u32 }) == .A
+    assert bloodblit.desktop.map_ui_key(.F { n: 1u8 }) == .F1
+
+    assert bloodblit.desktop.map_host_key(32i32) == .Space
+    assert bloodblit.desktop.map_host_key(63234i32) == .Left
+    assert bloodblit.desktop.map_host_key(63235i32) == .Right
+    assert bloodblit.desktop.map_host_key(114i32) == .R
+    assert bloodblit.desktop.map_ui_button(.Left) == .Left
+    assert bloodblit.desktop.map_ui_button(.Right) == .Right
+}
+
+test "apply_host_event drives Input and detects quit" {
+    let inp = bloodblit.Input.new()
+    let key_down = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0u32, a: 63235i32, b: 0i32, t_ns: 0u64 }
+    assert bloodblit.desktop.apply_host_event(key_down, mut inp)
+    assert inp.is_key_down(.Right)
+    assert inp.is_key_pressed(.Right)
+
+    inp.begin_frame()
+    let move_ev = ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0u32, a: 1600i32, b: 800i32, t_ns: 0u64 }
+    assert bloodblit.desktop.apply_host_event(move_ev, mut inp)
+    assert inp.mouse_pos().x == 100.0
+    assert inp.mouse_pos().y == 50.0
+
+    let key_up = ui.engine.HostEvent { kind: ui.engine.EV_KEY_UP, mods: 0u32, a: 63235i32, b: 0i32, t_ns: 0u64 }
+    assert bloodblit.desktop.apply_host_event(key_up, mut inp)
+    assert inp.is_key_released(.Right)
+
+    let quit_ev = ui.engine.HostEvent { kind: ui.engine.EV_QUIT, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 }
+    assert !bloodblit.desktop.apply_host_event(quit_ev, mut inp)
+}
+
+test "headless ui.Window accepts image update and closes" {
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let fb = bloodblit.Framebuffer.new(16u32, 16u32)
+    let _ = provide { ui.WindowHost } {
+        let id = sh.replace_image(ui.ImageId.none(), fb.as_bytes(), 16u64, 16u64)
+        sh.release_image(id)
+        sh.close()
+    }
+    assert !sh.is_open()
+}

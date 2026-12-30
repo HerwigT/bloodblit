@@ -1,0 +1,149 @@
+/// Pure-Blood procedural retro sound effects and fixed-voice stereo mixer.
+namespace bloodblit
+
+pub const DEFAULT_SAMPLE_RATE: u32 = 44100u32
+pub const MIXER_VOICES: u64 = 16u64
+
+@derive(Eq, Copy, Show)
+pub enum Waveform {
+    Sine
+    Square
+    Triangle
+    Saw
+    Noise
+}
+
+/// Mono `f32` PCM sound buffer (`-1.0..=1.0`).
+pub struct Sound {
+    pub sample_rate: u32
+    pub samples: Vec<f32>
+}
+
+priv fn eval_wave(wave: Waveform, phase: f32, mut rng: Rng) -> f32 {
+    let p = phase - std.f32.floor(phase)
+    match wave {
+        .Sine => std.f32.sin(p * TAU)
+        .Square => if p < 0.5 { 1.0 } else { -1.0 }
+        .Triangle => if p < 0.5 { p * 4.0 - 1.0 } else { 3.0 - p * 4.0 }
+        .Saw => p * 2.0 - 1.0
+        .Noise => rng.next_f32() * 2.0 - 1.0
+    }
+}
+
+/// Generates a single-pitch tone with linear decay envelope.
+pub fn Sound.tone(freq_hz: f32, duration_sec: f32, wave: Waveform, volume: f32) -> Sound {
+    let count = max_f32(1.0, duration_sec * DEFAULT_SAMPLE_RATE.to_f32()).to_u64()
+    let samples: Vec<f32> = std.Vec.with_capacity<f32>(count)
+    let phase: f32 = 0.0
+    let rng = Rng.from_seed(0xB100_D001u64)
+    let dt = 1.0 / DEFAULT_SAMPLE_RATE.to_f32()
+    let amp = clamp_f32(volume, 0.0, 1.0)
+    for i in 0u64..count {
+        let t = i.to_f32() / count.to_f32()
+        let env = (1.0 - t) * (if t < 0.04 { t / 0.04 } else { 1.0 })
+        samples.push(eval_wave(wave, phase, mut rng) * env * amp)
+        phase = phase + freq_hz * dt
+    }
+    Sound { sample_rate: DEFAULT_SAMPLE_RATE, samples }
+}
+
+/// Generates a pitch-sweeping retro SFX clip.
+pub fn Sound.sweep(start_hz: f32, end_hz: f32, duration_sec: f32, wave: Waveform, volume: f32) -> Sound {
+    let count = max_f32(1.0, duration_sec * DEFAULT_SAMPLE_RATE.to_f32()).to_u64()
+    let samples: Vec<f32> = std.Vec.with_capacity<f32>(count)
+    let phase: f32 = 0.0
+    let rng = Rng.from_seed(0xB100_D002u64)
+    let dt = 1.0 / DEFAULT_SAMPLE_RATE.to_f32()
+    let amp = clamp_f32(volume, 0.0, 1.0)
+    for i in 0u64..count {
+        let t = i.to_f32() / count.to_f32()
+        let freq = lerp_f32(start_hz, end_hz, t)
+        let env = 1.0 - t
+        samples.push(eval_wave(wave, phase, mut rng) * env * amp)
+        phase = phase + freq * dt
+    }
+    Sound { sample_rate: DEFAULT_SAMPLE_RATE, samples }
+}
+
+pub fn Sound.sfx_jump() -> Sound {
+    Sound.sweep(240.0, 620.0, 0.14, .Square, 0.25)
+}
+
+pub fn Sound.sfx_coin() -> Sound {
+    Sound.sweep(660.0, 1320.0, 0.12, .Triangle, 0.30)
+}
+
+pub fn Sound.sfx_hit() -> Sound {
+    Sound.sweep(320.0, 110.0, 0.09, .Square, 0.28)
+}
+
+pub fn Sound.sfx_laser() -> Sound {
+    Sound.sweep(960.0, 180.0, 0.13, .Saw, 0.22)
+}
+
+pub fn Sound.sfx_explosion() -> Sound {
+    Sound.sweep(180.0, 40.0, 0.28, .Noise, 0.35)
+}
+
+@derive(Copy)
+priv struct Voice {
+    active: bool = false
+    sound_id: u32 = 0u32
+    pos: f32 = 0.0
+    pitch: f32 = 1.0
+    volume: f32 = 1.0
+}
+
+/// Zero-allocation polyphonic stereo mixer (16 voices).
+@derive(Copy)
+pub struct AudioMixer {
+    voices: [Voice; 16] = [Voice {}; 16]
+    pub master_volume: f32 = 0.8
+}
+
+pub fn AudioMixer.new() -> AudioMixer {
+    AudioMixer {}
+}
+
+/// Starts playing `sound_id` (index into the sound bank slice passed to `mix_stereo`).
+pub fn AudioMixer.play(mut self: AudioMixer, sound_id: u32, volume: f32, pitch: f32) {
+    let p = if pitch > 0.05 { pitch } else { 1.0 }
+    let v = clamp_f32(volume, 0.0, 2.0)
+    for i in 0u64..MIXER_VOICES {
+        if !self.voices[i].active {
+            self.voices[i] = Voice { active: true, sound_id, pos: 0.0, pitch: p, volume: v }
+            return
+        }
+    }
+    self.voices[0] = Voice { active: true, sound_id, pos: 0.0, pitch: p, volume: v }
+}
+
+/// Mixes active voices into interleaved stereo `f32` samples (`[L, R, L, R, ...]`).
+/// Returns the number of stereo frames written.
+pub fn AudioMixer.mix_stereo(mut self: AudioMixer, sounds: [Sound], mut out_interleaved: [f32]) -> u64 {
+    let frames = out_interleaved.len() / 2u64
+    let master = clamp_f32(self.master_volume, 0.0, 1.5)
+    for f in 0u64..frames {
+        let sample: f32 = 0.0
+        for vi in 0u64..MIXER_VOICES {
+            if self.voices[vi].active {
+                let sid = self.voices[vi].sound_id.to_u64()
+                if sid >= sounds.len() {
+                    self.voices[vi].active = false
+                } else {
+                    let idx = self.voices[vi].pos.to_u64()
+                    if idx >= sounds[sid].samples.len() {
+                        self.voices[vi].active = false
+                    } else {
+                        sample = sample + sounds[sid].samples[idx] * self.voices[vi].volume
+                        self.voices[vi].pos = self.voices[vi].pos + self.voices[vi].pitch
+                    }
+                }
+            }
+        }
+        let clamped = clamp_f32(sample * master, -1.0, 1.0)
+        out_interleaved[f * 2u64] = clamped
+        out_interleaved[f * 2u64 + 1u64] = clamped
+    }
+    frames
+}

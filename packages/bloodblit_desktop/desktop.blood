@@ -1,0 +1,195 @@
+/// Native macOS & Linux window backend for `bloodblit`, rendering into a single reused
+/// GPU texture slot inside Blood's `ui.Window` (zero slot leaks across frames).
+namespace bloodblit.desktop
+
+/// Maps a `ui.KeyIn` to a `bloodblit.Key`.
+pub fn map_ui_key(k: ui.KeyIn) -> bloodblit.Key {
+    match k {
+        .Tab => .Tab
+        .Enter => .Enter
+        .Escape => .Escape
+        .Backspace => .Backspace
+        .Space => .Space
+        .Left => .Left
+        .Right => .Right
+        .Up => .Up
+        .Down => .Down
+        .F { n } => {
+            match n {
+                1u8 => .F1
+                2u8 => .F2
+                3u8 => .F3
+                4u8 => .F4
+                5u8 => .F5
+                6u8 => .F6
+                7u8 => .F7
+                8u8 => .F8
+                9u8 => .F9
+                10u8 => .F10
+                11u8 => .F11
+                12u8 => .F12
+                _ => .Unknown
+            }
+        }
+        .Char { ch } => bloodblit.Key.from_char_code(ch)
+        _ => .Unknown
+    }
+}
+
+/// Maps a `ui.engine.HostEvent` key code (`HOST_KEY_*` or Unicode scalar) to `bloodblit.Key`.
+pub fn map_host_key(code: i32) -> bloodblit.Key {
+    match code {
+        9i32 => .Tab
+        13i32 => .Enter
+        27i32 => .Escape
+        32i32 => .Space
+        127i32 => .Backspace
+        63232i32 => .Up
+        63233i32 => .Down
+        63234i32 => .Left
+        63235i32 => .Right
+        63236i32 => .F1
+        63237i32 => .F2
+        63238i32 => .F3
+        63239i32 => .F4
+        63240i32 => .F5
+        63241i32 => .F6
+        63242i32 => .F7
+        63243i32 => .F8
+        63244i32 => .F9
+        63245i32 => .F10
+        63246i32 => .F11
+        63247i32 => .F12
+        _ => if code > 0i32 { bloodblit.Key.from_char_code(code.to_u32()) } else { .Unknown }
+    }
+}
+
+/// Maps a `ui.Button` to a `bloodblit.MouseButton`.
+pub fn map_ui_button(b: ui.Button) -> bloodblit.MouseButton {
+    match b {
+        .Left => .Left
+        .Right => .Right
+        .Middle => .Middle
+    }
+}
+
+/// Applies one raw `ui.engine.HostEvent` to `input`. Returns `false` if the host requested quit.
+pub fn apply_host_event(ev: ui.engine.HostEvent, mut input: bloodblit.Input) -> bool {
+    if ev.kind == ui.engine.EV_QUIT {
+        return false
+    } else if ev.kind == ui.engine.EV_KEY {
+        let k = map_host_key(ev.a)
+        if !(k is .Unknown) { input.set_key(k, true) }
+    } else if ev.kind == ui.engine.EV_KEY_UP {
+        let k = map_host_key(ev.a)
+        if !(k is .Unknown) { input.set_key(k, false) }
+    } else if ev.kind == ui.engine.EV_MOVE {
+        input.set_mouse_pos(bloodblit.Vec2.new(ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0))
+    } else if ev.kind == ui.engine.EV_DOWN {
+        input.set_mouse_pos(bloodblit.Vec2.new(ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0))
+        input.set_mouse_button(map_ui_button(ui.engine.button_from_mods(ev.mods)), true)
+    } else if ev.kind == ui.engine.EV_UP {
+        input.set_mouse_pos(bloodblit.Vec2.new(ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0))
+        input.set_mouse_button(map_ui_button(ui.engine.button_from_mods(ev.mods)), false)
+    } else if ev.kind == ui.engine.EV_SCROLL {
+        input.add_mouse_wheel(0.0 - ev.b.to_f32() / 16.0)
+    }
+    true
+}
+
+@derive(Copy, Eq)
+priv enum FrameMsg { Noop }
+
+@derive(Copy)
+priv struct FrameState {
+    image: ui.ImageId
+    width: f32
+    height: f32
+}
+
+priv fn draw_frame_view(s: FrameState, mut v: ui.View<FrameMsg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.image("bb_frame", ui.Size { w: s.width, h: s.height }, s.image)
+    }
+}
+
+/// Runs a `bloodblit` 2D game in a native macOS or Linux GPU window.
+/// Returns `0` on clean exit, or `2` if no native window renderer is available.
+pub fn run<S>(
+    config: bloodblit.AppConfig,
+    move state: S,
+    textures: bloodblit.TextureStore,
+    update: |mut S, bloodblit.Input, bloodblit.FrameInfo| -> bool from { update },
+    draw: |S, mut bloodblit.DrawList| -> () from { draw },
+) -> u8 needs { ui.WindowHost } {
+    let w = config.width.to_f32()
+    let h = config.height.to_f32()
+    let sh = ui.Window.open(w, h, config.title, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2u8 }
+
+    let scene = ui.Scene.open<FrameMsg>(64, w, h)
+    let text = ui.OutlineText {}
+    let fb = bloodblit.Framebuffer.new(config.width, config.height)
+    let list = bloodblit.DrawList.new(config.width, config.height)
+    let input = bloodblit.Input.new()
+    let img_id = sh.replace_image(ui.ImageId.none(), fb.as_bytes(), config.width.to_u64(), config.height.to_u64())
+    let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(
+        32u64,
+        ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 },
+    )
+
+    let target_fps = if config.target_fps > 0u32 { config.target_fps } else { 60u32 }
+    let wait_ms = (1000u32 / target_fps).to_u64()
+    let last_ns = std.perf.now_ns()
+    let start_ns = last_ns
+    let frame_ix: u64 = 0u64
+    let running = true
+
+    while running && sh.is_open() {
+        input.begin_frame()
+        let n = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, 32u64)
+            sh.poll_window(wait_ms, mut into, mut scene, text)
+        }
+        for i in 0u64..n {
+            if !apply_host_event(ev_buf.get(i), mut input) {
+                running = false
+            }
+        }
+        if !running { break }
+
+        let now_ns = std.perf.now_ns()
+        let raw_dt = if now_ns >= last_ns { (now_ns - last_ns).to_f32() / 1000000000.0 } else { 1.0 / target_fps.to_f32() }
+        let dt = bloodblit.clamp_f32(raw_dt, 0.001, 0.05)
+        last_ns = now_ns
+        let info = bloodblit.FrameInfo {
+            dt
+            elapsed: (now_ns - start_ns).to_f64() / 1000000000.0
+            frame: frame_ix
+            fps: if dt > 0.0001 { 1.0 / dt } else { 0.0 }
+            width: fb.width
+            height: fb.height
+        }
+
+        if !update(mut state, input, info) {
+            running = false
+            break
+        }
+
+        list.reset(fb.width, fb.height)
+        draw(state, mut list)
+        bloodblit.render(list, textures, mut fb)
+        img_id = sh.replace_image(img_id, fb.as_bytes(), fb.width.to_u64(), fb.height.to_u64())
+
+        let fs = FrameState { image: img_id, width: fb.width.to_f32(), height: fb.height.to_f32() }
+        let kind = scene.step_with(fs, mut sh, text, draw_frame_view)
+        if !(kind is ui.engine.FrameKind.Idle) {
+            let _ = sh.present(mut scene, kind, true)
+        }
+        frame_ix += 1u64
+    }
+
+    sh.release_image(img_id)
+    sh.close()
+    0u8
+}

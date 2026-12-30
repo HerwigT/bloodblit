@@ -1,0 +1,9 @@
+/// Shared pure-Blood Brickout arcade game built with `bloodblit`.
+Package {
+    name: "brickout"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "bloodblit" }
+    ]
+}

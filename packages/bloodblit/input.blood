@@ -1,0 +1,331 @@
+/// Frame-buffered keyboard and mouse input state.
+namespace bloodblit
+
+pub const KEY_COUNT: u64 = 64u64
+pub const MOUSE_BUTTON_COUNT: u64 = 3u64
+
+/// Keyboard keys supported by `bloodblit`.
+@derive(Eq, Copy, Show)
+pub enum Key {
+    A
+    B
+    C
+    D
+    E
+    F
+    G
+    H
+    I
+    J
+    K
+    L
+    M
+    N
+    O
+    P
+    Q
+    R
+    S
+    T
+    U
+    V
+    W
+    X
+    Y
+    Z
+    Num0
+    Num1
+    Num2
+    Num3
+    Num4
+    Num5
+    Num6
+    Num7
+    Num8
+    Num9
+    Left
+    Right
+    Up
+    Down
+    Space
+    Enter
+    Escape
+    Tab
+    Backspace
+    LeftShift
+    RightShift
+    LeftCtrl
+    RightCtrl
+    LeftAlt
+    RightAlt
+    F1
+    F2
+    F3
+    F4
+    F5
+    F6
+    F7
+    F8
+    F9
+    F10
+    F11
+    F12
+    Unknown
+}
+
+/// Maps a `Key` to its slot index in `Input`'s fixed state array (`0..63`, `63` = `Unknown`).
+pub fn Key.to_index(k: Key) -> u64 {
+    match k {
+        .A => 0u64
+        .B => 1u64
+        .C => 2u64
+        .D => 3u64
+        .E => 4u64
+        .F => 5u64
+        .G => 6u64
+        .H => 7u64
+        .I => 8u64
+        .J => 9u64
+        .K => 10u64
+        .L => 11u64
+        .M => 12u64
+        .N => 13u64
+        .O => 14u64
+        .P => 15u64
+        .Q => 16u64
+        .R => 17u64
+        .S => 18u64
+        .T => 19u64
+        .U => 20u64
+        .V => 21u64
+        .W => 22u64
+        .X => 23u64
+        .Y => 24u64
+        .Z => 25u64
+        .Num0 => 26u64
+        .Num1 => 27u64
+        .Num2 => 28u64
+        .Num3 => 29u64
+        .Num4 => 30u64
+        .Num5 => 31u64
+        .Num6 => 32u64
+        .Num7 => 33u64
+        .Num8 => 34u64
+        .Num9 => 35u64
+        .Left => 36u64
+        .Right => 37u64
+        .Up => 38u64
+        .Down => 39u64
+        .Space => 40u64
+        .Enter => 41u64
+        .Escape => 42u64
+        .Tab => 43u64
+        .Backspace => 44u64
+        .LeftShift => 45u64
+        .RightShift => 46u64
+        .LeftCtrl => 47u64
+        .RightCtrl => 48u64
+        .LeftAlt => 49u64
+        .RightAlt => 50u64
+        .F1 => 51u64
+        .F2 => 52u64
+        .F3 => 53u64
+        .F4 => 54u64
+        .F5 => 55u64
+        .F6 => 56u64
+        .F7 => 57u64
+        .F8 => 58u64
+        .F9 => 59u64
+        .F10 => 60u64
+        .F11 => 61u64
+        .F12 => 62u64
+        .Unknown => 63u64
+    }
+}
+
+/// Maps an ASCII/DOM `keyCode` integer (used by WebAssembly host & tests) to `Key`.
+pub fn Key.from_dom_code(code: u32) -> Key {
+    match code {
+        65u32 => .A
+        66u32 => .B
+        67u32 => .C
+        68u32 => .D
+        69u32 => .E
+        70u32 => .F
+        71u32 => .G
+        72u32 => .H
+        73u32 => .I
+        74u32 => .J
+        75u32 => .K
+        76u32 => .L
+        77u32 => .M
+        78u32 => .N
+        79u32 => .O
+        80u32 => .P
+        81u32 => .Q
+        82u32 => .R
+        83u32 => .S
+        84u32 => .T
+        85u32 => .U
+        86u32 => .V
+        87u32 => .W
+        88u32 => .X
+        89u32 => .Y
+        90u32 => .Z
+        48u32 => .Num0
+        49u32 => .Num1
+        50u32 => .Num2
+        51u32 => .Num3
+        52u32 => .Num4
+        53u32 => .Num5
+        54u32 => .Num6
+        55u32 => .Num7
+        56u32 => .Num8
+        57u32 => .Num9
+        37u32 => .Left
+        39u32 => .Right
+        38u32 => .Up
+        40u32 => .Down
+        32u32 => .Space
+        13u32 => .Enter
+        27u32 => .Escape
+        9u32 => .Tab
+        8u32 => .Backspace
+        16u32 => .LeftShift
+        17u32 => .LeftCtrl
+        18u32 => .LeftAlt
+        112u32 => .F1
+        113u32 => .F2
+        114u32 => .F3
+        115u32 => .F4
+        116u32 => .F5
+        117u32 => .F6
+        118u32 => .F7
+        119u32 => .F8
+        120u32 => .F9
+        121u32 => .F10
+        122u32 => .F11
+        123u32 => .F12
+        _ => .Unknown
+    }
+}
+
+/// Maps a Unicode scalar codepoint (`'a'..'z'`, `'A'..'Z'`, `'0'..'9'`, `' '`) to `Key`.
+pub fn Key.from_char_code(ch: u32) -> Key {
+    if ch >= 97u32 && ch <= 122u32 {
+        Key.from_dom_code(ch - 32u32)
+    } else if ch >= 65u32 && ch <= 90u32 {
+        Key.from_dom_code(ch)
+    } else if ch >= 48u32 && ch <= 57u32 {
+        Key.from_dom_code(ch)
+    } else if ch == 32u32 {
+        .Space
+    } else {
+        .Unknown
+    }
+}
+
+/// Mouse buttons supported by `bloodblit`.
+@derive(Eq, Copy, Show)
+pub enum MouseButton {
+    Left
+    Right
+    Middle
+}
+
+pub fn MouseButton.to_index(b: MouseButton) -> u64 {
+    match b {
+        .Left => 0u64
+        .Right => 1u64
+        .Middle => 2u64
+    }
+}
+
+pub fn MouseButton.from_index(ix: u32) -> MouseButton {
+    match ix {
+        0u32 => .Left
+        1u32 => .Right
+        _ => .Middle
+    }
+}
+
+/// Snapshot of keyboard and pointer state with edge detection across frames.
+@derive(Copy)
+pub struct Input {
+    keys_curr: [bool; 64] = [false; 64]
+    keys_prev: [bool; 64] = [false; 64]
+    mouse_curr: [bool; 3] = [false; 3]
+    mouse_prev: [bool; 3] = [false; 3]
+    pos: Vec2 = Vec2.ZERO
+    prev_pos: Vec2 = Vec2.ZERO
+    wheel: f32 = 0.0
+}
+
+pub fn Input.new() -> Input {
+    Input {}
+}
+
+/// Advances previous-frame snapshots and clears per-frame wheel delta.
+/// Call once at the start of each frame before polling host events.
+pub fn Input.begin_frame(mut self: Input) {
+    self.keys_prev = self.keys_curr
+    self.mouse_prev = self.mouse_curr
+    self.prev_pos = self.pos
+    self.wheel = 0.0
+}
+
+pub fn Input.set_key(mut self: Input, key: Key, down: bool) {
+    let ix = key.to_index()
+    if ix < 63u64 {
+        self.keys_curr[ix] = down
+    }
+}
+
+pub fn Input.set_mouse_button(mut self: Input, button: MouseButton, down: bool) {
+    self.mouse_curr[button.to_index()] = down
+}
+
+pub fn Input.set_mouse_pos(mut self: Input, pos: Vec2) {
+    self.pos = pos
+}
+
+pub fn Input.add_mouse_wheel(mut self: Input, delta: f32) {
+    self.wheel = self.wheel + delta
+}
+
+pub fn Input.is_key_down(self: Input, key: Key) -> bool {
+    let ix = key.to_index()
+    if ix < 63u64 { self.keys_curr[ix] } else { false }
+}
+
+pub fn Input.is_key_up(self: Input, key: Key) -> bool {
+    !self.is_key_down(key)
+}
+
+pub fn Input.is_key_pressed(self: Input, key: Key) -> bool {
+    let ix = key.to_index()
+    if ix < 63u64 { self.keys_curr[ix] && !self.keys_prev[ix] } else { false }
+}
+
+pub fn Input.is_key_released(self: Input, key: Key) -> bool {
+    let ix = key.to_index()
+    if ix < 63u64 { !self.keys_curr[ix] && self.keys_prev[ix] } else { false }
+}
+
+pub fn Input.is_mouse_down(self: Input, button: MouseButton) -> bool {
+    self.mouse_curr[button.to_index()]
+}
+
+pub fn Input.is_mouse_pressed(self: Input, button: MouseButton) -> bool {
+    let ix = button.to_index()
+    self.mouse_curr[ix] && !self.mouse_prev[ix]
+}
+
+pub fn Input.is_mouse_released(self: Input, button: MouseButton) -> bool {
+    let ix = button.to_index()
+    !self.mouse_curr[ix] && self.mouse_prev[ix]
+}
+
+pub fn Input.mouse_pos(self: Input) -> Vec2 { self.pos }
+pub fn Input.mouse_delta(self: Input) -> Vec2 { self.pos.sub(self.prev_pos) }
+pub fn Input.mouse_wheel(self: Input) -> f32 { self.wheel }

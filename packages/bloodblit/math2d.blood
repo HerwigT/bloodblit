@@ -1,0 +1,209 @@
+/// 2D game math primitives: `Vec2`, `Rect`, `Circle`, `Camera2D`, and scalar helpers.
+namespace bloodblit
+
+pub const PI: f32 = 3.1415926535897932
+pub const TAU: f32 = 6.2831853071795865
+pub const DEG2RAD: f32 = 0.0174532925199433
+pub const RAD2DEG: f32 = 57.29577951308232
+
+/// Clamps `v` into `[lo, hi]`.
+pub fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Returns the smaller of `a` and `b`.
+pub fn min_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+/// Returns the larger of `a` and `b`.
+pub fn max_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+/// Linearly interpolates between `a` and `b` by `t`.
+pub fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+/// Converts degrees to radians.
+pub fn deg_to_rad(deg: f32) -> f32 {
+    deg * DEG2RAD
+}
+
+/// Converts radians to degrees.
+pub fn rad_to_deg(rad: f32) -> f32 {
+    rad * RAD2DEG
+}
+
+/// Moves `current` toward `target` by at most `max_delta`.
+pub fn approach_f32(current: f32, target: f32, max_delta: f32) -> f32 {
+    let diff = target - current
+    if diff > max_delta {
+        current + max_delta
+    } else if diff < -max_delta {
+        current - max_delta
+    } else {
+        target
+    }
+}
+
+/// A 2D single-precision vector (`+X` right, `+Y` down in screen space).
+@repr(C)
+@derive(Eq, Copy, Show)
+pub struct Vec2 {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+pub const Vec2.ZERO: Vec2 = Vec2 { x: 0.0, y: 0.0 }
+pub const Vec2.ONE: Vec2 = Vec2 { x: 1.0, y: 1.0 }
+pub const Vec2.UNIT_X: Vec2 = Vec2 { x: 1.0, y: 0.0 }
+pub const Vec2.UNIT_Y: Vec2 = Vec2 { x: 0.0, y: 1.0 }
+
+pub fn Vec2.new(x: f32, y: f32) -> Vec2 { Vec2 { x, y } }
+pub fn Vec2.add(a: Vec2, b: Vec2) -> Vec2 { Vec2 { x: a.x + b.x, y: a.y + b.y } }
+pub fn Vec2.sub(a: Vec2, b: Vec2) -> Vec2 { Vec2 { x: a.x - b.x, y: a.y - b.y } }
+pub fn Vec2.scale(a: Vec2, s: f32) -> Vec2 { Vec2 { x: a.x * s, y: a.y * s } }
+pub fn Vec2.mul(a: Vec2, b: Vec2) -> Vec2 { Vec2 { x: a.x * b.x, y: a.y * b.y } }
+pub fn Vec2.neg(a: Vec2) -> Vec2 { Vec2 { x: -a.x, y: -a.y } }
+pub fn Vec2.dot(a: Vec2, b: Vec2) -> f32 { a.x * b.x + a.y * b.y }
+pub fn Vec2.cross(a: Vec2, b: Vec2) -> f32 { a.x * b.y - a.y * b.x }
+pub fn Vec2.len_sq(a: Vec2) -> f32 { a.x * a.x + a.y * a.y }
+pub fn Vec2.len(a: Vec2) -> f32 { std.f32.sqrt(a.len_sq()) }
+pub fn Vec2.dist(a: Vec2, b: Vec2) -> f32 { a.sub(b).len() }
+pub fn Vec2.perp(a: Vec2) -> Vec2 { Vec2 { x: -a.y, y: a.x } }
+
+pub fn Vec2.normalize(a: Vec2) -> Vec2 {
+    let l = a.len()
+    if l <= 0.000001 { Vec2.ZERO } else { a.scale(1.0 / l) }
+}
+
+pub fn Vec2.lerp(a: Vec2, b: Vec2, t: f32) -> Vec2 {
+    Vec2 { x: lerp_f32(a.x, b.x, t), y: lerp_f32(a.y, b.y, t) }
+}
+
+pub fn Vec2.rotate(a: Vec2, rad: f32) -> Vec2 {
+    let c = std.f32.cos(rad)
+    let s = std.f32.sin(rad)
+    Vec2 { x: a.x * c - a.y * s, y: a.x * s + a.y * c }
+}
+
+pub fn Vec2.clamp_len(a: Vec2, max_len: f32) -> Vec2 {
+    if max_len <= 0.0 { return Vec2.ZERO }
+    let lsq = a.len_sq()
+    if lsq > max_len * max_len {
+        a.scale(max_len / std.f32.sqrt(lsq))
+    } else {
+        a
+    }
+}
+
+/// An axis-aligned 2D rectangle defined by top-left `(x, y)` and size `(w, h)`.
+@repr(C)
+@derive(Eq, Copy, Show)
+pub struct Rect {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+}
+
+pub fn Rect.new(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect { x, y, w, h }
+}
+
+pub fn Rect.from_pos_size(pos: Vec2, size: Vec2) -> Rect {
+    Rect { x: pos.x, y: pos.y, w: size.x, h: size.y }
+}
+
+pub fn Rect.right(r: Rect) -> f32 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> f32 { r.y + r.h }
+pub fn Rect.size(r: Rect) -> Vec2 { Vec2 { x: r.w, y: r.h } }
+pub fn Rect.center(r: Rect) -> Vec2 { Vec2 { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 } }
+
+pub fn Rect.offset(r: Rect, dx: f32, dy: f32) -> Rect {
+    Rect { x: r.x + dx, y: r.y + dy, w: r.w, h: r.h }
+}
+
+pub fn Rect.inset(r: Rect, pad: f32) -> Rect {
+    Rect {
+        x: r.x + pad
+        y: r.y + pad
+        w: max_f32(0.0, r.w - pad * 2.0)
+        h: max_f32(0.0, r.h - pad * 2.0)
+    }
+}
+
+pub fn Rect.contains_point(r: Rect, p: Vec2) -> bool {
+    p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h
+}
+
+pub fn Rect.overlaps(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+}
+
+pub fn Rect.intersection(a: Rect, b: Rect) -> Option<Rect> {
+    let x0 = max_f32(a.x, b.x)
+    let y0 = max_f32(a.y, b.y)
+    let x1 = min_f32(a.x + a.w, b.x + b.w)
+    let y1 = min_f32(a.y + a.h, b.y + b.h)
+    if x1 > x0 && y1 > y0 {
+        .Some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+    } else {
+        Option<Rect>.None
+    }
+}
+
+/// A 2D circle defined by center and radius.
+@repr(C)
+@derive(Eq, Copy, Show)
+pub struct Circle {
+    pub center: Vec2 = Vec2.ZERO
+    pub radius: f32 = 0.0
+}
+
+pub fn Circle.new(center: Vec2, radius: f32) -> Circle {
+    Circle { center, radius }
+}
+
+pub fn Circle.contains_point(c: Circle, p: Vec2) -> bool {
+    c.radius >= 0.0 && p.sub(c.center).len_sq() <= c.radius * c.radius
+}
+
+/// Raylib-style 2D camera.
+@derive(Eq, Copy, Show)
+pub struct Camera2D {
+    pub offset: Vec2 = Vec2.ZERO
+    pub target: Vec2 = Vec2.ZERO
+    pub rotation_deg: f32 = 0.0
+    pub zoom: f32 = 1.0
+}
+
+pub fn Camera2D.default() -> Camera2D {
+    Camera2D { offset: Vec2.ZERO, target: Vec2.ZERO, rotation_deg: 0.0, zoom: 1.0 }
+}
+
+/// Converts a world-space point into screen space.
+pub fn Camera2D.world_to_screen(cam: Camera2D, p: Vec2) -> Vec2 {
+    let z = if std.f32.abs(cam.zoom) < 0.0001 { 1.0 } else { cam.zoom }
+    let local = p.sub(cam.target)
+    let rotated = if std.f32.abs(cam.rotation_deg) < 0.0001 {
+        local
+    } else {
+        local.rotate(deg_to_rad(cam.rotation_deg))
+    }
+    rotated.scale(z).add(cam.offset)
+}
+
+/// Converts a screen-space point into world space.
+pub fn Camera2D.screen_to_world(cam: Camera2D, p: Vec2) -> Vec2 {
+    let z = if std.f32.abs(cam.zoom) < 0.0001 { 1.0 } else { cam.zoom }
+    let unshifted = p.sub(cam.offset).scale(1.0 / z)
+    let unrotated = if std.f32.abs(cam.rotation_deg) < 0.0001 {
+        unshifted
+    } else {
+        unshifted.rotate(deg_to_rad(-cam.rotation_deg))
+    }
+    unrotated.add(cam.target)
+}

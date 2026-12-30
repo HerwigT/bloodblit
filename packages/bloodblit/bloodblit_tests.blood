@@ -1,0 +1,183 @@
+/// Unit tests for the core pure-Blood `bloodblit` package.
+namespace bloodblit_tests
+
+priv fn approx(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+test "Color hex, fade, tint, and alpha blending" {
+    let c = bloodblit.Color.from_hex(0xB91C1Cu32)
+    assert c == bloodblit.BLOOD
+    assert c.to_u32_rgba() == 0xB91C1CFFu32
+
+    let faded = c.fade(0.5)
+    assert faded.r == 185u8
+    assert faded.a == 128u8
+
+    let tinted = bloodblit.Color.tint(bloodblit.WHITE, bloodblit.RED)
+    assert tinted == bloodblit.RED
+
+    let half_red = bloodblit.Color.rgba(255u8, 0u8, 0u8, 128u8)
+    let blended = bloodblit.Color.alpha_blend_over(half_red, bloodblit.BLUE)
+    assert blended.r > 110u8
+    assert blended.b > 110u8
+    assert blended.a == 255u8
+}
+
+test "Vec2, Rect, and Camera2D math round-trip" {
+    let a = bloodblit.Vec2.new(3.0, 4.0)
+    assert approx(a.len(), 5.0, 0.001)
+    let n = a.normalize()
+    assert approx(n.len(), 1.0, 0.001)
+    assert approx(bloodblit.Vec2.dot(bloodblit.Vec2.UNIT_X, bloodblit.Vec2.UNIT_Y), 0.0, 0.001)
+    assert approx(bloodblit.Vec2.cross(bloodblit.Vec2.UNIT_X, bloodblit.Vec2.UNIT_Y), 1.0, 0.001)
+
+    let r1 = bloodblit.Rect.new(0.0, 0.0, 10.0, 10.0)
+    let r2 = bloodblit.Rect.new(5.0, 5.0, 10.0, 10.0)
+    assert r1.overlaps(r2)
+    match bloodblit.Rect.intersection(r1, r2) {
+        .Some(ov) => {
+            assert approx(ov.x, 5.0, 0.001)
+            assert approx(ov.w, 5.0, 0.001)
+        }
+        .None => assert false
+    }
+
+    let cam = bloodblit.Camera2D {
+        offset: bloodblit.Vec2.new(320.0, 240.0)
+        target: bloodblit.Vec2.new(100.0, 50.0)
+        rotation_deg: 25.0
+        zoom: 2.0
+    }
+    let world = bloodblit.Vec2.new(140.0, 80.0)
+    let screen = cam.world_to_screen(world)
+    let back = cam.screen_to_world(screen)
+    assert approx(back.x, world.x, 0.01)
+    assert approx(back.y, world.y, 0.01)
+}
+
+test "2D collision checks" {
+    let a = bloodblit.Rect.new(0.0, 0.0, 20.0, 20.0)
+    let b = bloodblit.Rect.new(15.0, 10.0, 20.0, 20.0)
+    let c = bloodblit.Rect.new(50.0, 50.0, 10.0, 10.0)
+    assert bloodblit.check_collision_recs(a, b)
+    assert !bloodblit.check_collision_recs(a, c)
+    assert bloodblit.check_collision_circles(bloodblit.Vec2.new(0.0, 0.0), 5.0, bloodblit.Vec2.new(8.0, 0.0), 4.0)
+    assert !bloodblit.check_collision_circles(bloodblit.Vec2.new(0.0, 0.0), 3.0, bloodblit.Vec2.new(10.0, 0.0), 3.0)
+    assert bloodblit.check_collision_circle_rec(bloodblit.Vec2.new(23.0, 10.0), 4.0, a)
+    assert !bloodblit.check_collision_circle_rec(bloodblit.Vec2.new(26.0, 10.0), 4.0, a)
+    assert bloodblit.check_collision_point_triangle(
+        bloodblit.Vec2.new(3.0, 3.0),
+        bloodblit.Vec2.new(0.0, 0.0),
+        bloodblit.Vec2.new(10.0, 0.0),
+        bloodblit.Vec2.new(0.0, 10.0),
+    )
+    match bloodblit.check_collision_lines(
+        bloodblit.Vec2.new(0.0, 0.0),
+        bloodblit.Vec2.new(10.0, 10.0),
+        bloodblit.Vec2.new(0.0, 10.0),
+        bloodblit.Vec2.new(10.0, 0.0),
+    ) {
+        .Some(pt) => {
+            assert approx(pt.x, 5.0, 0.01)
+            assert approx(pt.y, 5.0, 0.01)
+        }
+        .None => assert false
+    }
+}
+
+test "Input key and mouse edge transitions" {
+    let inp = bloodblit.Input.new()
+    inp.set_key(.Space, true)
+    inp.set_mouse_pos(bloodblit.Vec2.new(100.0, 50.0))
+    inp.set_mouse_button(.Left, true)
+    inp.add_mouse_wheel(1.5)
+    assert inp.is_key_down(.Space)
+    assert inp.is_key_pressed(.Space)
+    assert inp.is_mouse_pressed(.Left)
+    assert approx(inp.mouse_wheel(), 1.5, 0.001)
+
+    inp.begin_frame()
+    assert inp.is_key_down(.Space)
+    assert !inp.is_key_pressed(.Space)
+    assert approx(inp.mouse_wheel(), 0.0, 0.001)
+
+    inp.set_key(.Space, false)
+    inp.set_mouse_pos(bloodblit.Vec2.new(120.0, 40.0))
+    assert inp.is_key_released(.Space)
+    assert approx(inp.mouse_delta().x, 20.0, 0.001)
+    assert approx(inp.mouse_delta().y, -10.0, 0.001)
+}
+
+test "FixedStep accumulator and deterministic Rng" {
+    let fs = bloodblit.FixedStep.new(60.0)
+    assert fs.push(0.05) == 3u32
+    assert fs.push(0.005) == 0u32
+    assert fs.alpha() > 0.0
+
+    let r1 = bloodblit.Rng.from_seed(42u64)
+    let r2 = bloodblit.Rng.from_seed(42u64)
+    assert r1.next_u64() == r2.next_u64()
+    for _ in 0u64..16u64 {
+        let v = r1.range_i32(-5i32, 10i32)
+        assert v >= -5i32 && v <= 10i32
+        let f = r1.next_f32()
+        assert f >= 0.0 && f < 1.0
+    }
+}
+
+test "Bitmap font measurement and glyph rows" {
+    let sz = bloodblit.measure_text("BLOOD\n2D", 16.0)
+    assert approx(sz.x, 80.0, 0.01)
+    assert sz.y > 30.0
+    assert bloodblit.glyph_row(65u8, 0u32) != 0u8
+    assert bloodblit.glyph_row(32u8, 0u32) == 0u8
+}
+
+test "SoftwareRenderer draws shapes, text, sprites, camera, and scissor" {
+    let store = bloodblit.TextureStore.new()
+    let tex = store.add(bloodblit.Image.new(4u32, 4u32, bloodblit.GOLD))
+    let list = bloodblit.DrawList.new(64u32, 48u32)
+    list.clear(bloodblit.BLACK)
+    list.draw_rect(4.0, 4.0, 10.0, 10.0, bloodblit.RED)
+    list.draw_circle(30.0, 20.0, 6.0, bloodblit.GREEN)
+    list.draw_triangle(
+        bloodblit.Vec2.new(42.0, 4.0),
+        bloodblit.Vec2.new(58.0, 4.0),
+        bloodblit.Vec2.new(50.0, 18.0),
+        bloodblit.SKYBLUE,
+    )
+    list.draw_texture(tex, 4.0, 24.0, bloodblit.Vec2.new(4.0, 4.0), bloodblit.WHITE)
+    list.begin_scissor(bloodblit.Rect.new(0.0, 0.0, 10.0, 48.0))
+    list.draw_rect(0.0, 36.0, 40.0, 6.0, bloodblit.PURPLE)
+    list.end_scissor()
+    list.draw_text("HI", 24.0, 32.0, 8.0, bloodblit.WHITE)
+
+    let fb = bloodblit.Framebuffer.new(64u32, 48u32)
+    bloodblit.render(list, store, mut fb)
+    assert fb.pixel_at(0u32, 0u32) == bloodblit.BLACK
+    assert fb.pixel_at(8u32, 8u32) == bloodblit.RED
+    assert fb.pixel_at(30u32, 20u32) == bloodblit.GREEN
+    assert fb.pixel_at(50u32, 8u32) == bloodblit.SKYBLUE
+    assert fb.pixel_at(5u32, 25u32) == bloodblit.GOLD
+    assert fb.pixel_at(5u32, 38u32) == bloodblit.PURPLE
+    assert fb.pixel_at(20u32, 38u32) == bloodblit.BLACK
+}
+
+test "AudioMixer renders bounded non-silent stereo PCM" {
+    let bank: Vec<bloodblit.Sound> = []
+    bank.push(bloodblit.Sound.sfx_coin())
+    let mixer = bloodblit.AudioMixer.new()
+    mixer.play(0u32, 1.0, 1.0)
+    let pcm: Vec<f32> = std.Vec.filled<f32>(512u64, 0.0)
+    let out = pcm.slice_mut(0u64, 512u64)
+    let frames = mixer.mix_stereo(bank.view_of(), mut out)
+    assert frames == 256u64
+    let peak: f32 = 0.0
+    for i in 0u64..pcm.len() {
+        let v = std.f32.abs(pcm[i])
+        assert v <= 1.0
+        if v > peak { peak = v }
+    }
+    assert peak > 0.05
+}

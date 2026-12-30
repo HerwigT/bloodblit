@@ -1,0 +1,90 @@
+/// Frame timing, fixed-timestep accumulator, and deterministic SplitMix64 RNG.
+namespace bloodblit
+
+/// Per-frame timing and viewport metadata passed into game `update`.
+@derive(Copy, Eq)
+pub struct FrameInfo {
+    pub dt: f32 = 0.0
+    pub elapsed: f64 = 0.0
+    pub frame: u64 = 0u64
+    pub fps: f32 = 0.0
+    pub width: u32 = 640u32
+    pub height: u32 = 480u32
+}
+
+/// Fixed-timestep accumulator preventing spiral-of-death lag spikes.
+@derive(Copy)
+pub struct FixedStep {
+    pub step: f32 = 0.016666668
+    pub max_accum: f32 = 0.25
+    pub accum: f32 = 0.0
+}
+
+pub fn FixedStep.new(hz: f32) -> FixedStep {
+    let safe_hz = if hz > 1.0 { hz } else { 60.0 }
+    FixedStep { step: 1.0 / safe_hz, max_accum: 0.25, accum: 0.0 }
+}
+
+/// Adds `dt` seconds and returns how many fixed steps should run this frame.
+pub fn FixedStep.push(mut self: FixedStep, dt: f32) -> u32 {
+    let clamped = clamp_f32(dt, 0.0, self.max_accum)
+    self.accum = min_f32(self.accum + clamped, self.max_accum)
+    let ticks: u32 = 0u32
+    while self.accum >= self.step {
+        self.accum = self.accum - self.step
+        ticks += 1u32
+    }
+    ticks
+}
+
+/// Interpolation fraction `[0.0, 1.0)` toward the next fixed tick.
+pub fn FixedStep.alpha(self: FixedStep) -> f32 {
+    if self.step <= 0.0 { 0.0 } else { clamp_f32(self.accum / self.step, 0.0, 1.0) }
+}
+
+/// Deterministic SplitMix64 pseudorandom generator (zero allocation, cross-platform).
+@derive(Copy, Eq)
+pub struct Rng {
+    state: u64 = 0x9e37_79b9_7f4a_7c15u64
+}
+
+pub fn Rng.from_seed(seed: u64) -> Rng {
+    Rng { state: seed }
+}
+
+pub fn Rng.next_u64(mut self: Rng) -> u64 {
+    self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15u64)
+    let z = self.state
+    z = (z ^ (z >> 30u64)).wrapping_mul(0xbf58_476d_1ce4_e5b9u64)
+    z = (z ^ (z >> 27u64)).wrapping_mul(0x94d0_49bb_1331_11ebu64)
+    z ^ (z >> 31u64)
+}
+
+pub fn Rng.next_u32(mut self: Rng) -> u32 {
+    (self.next_u64() >> 32u64).to_u32()
+}
+
+/// Uniform float in `[0.0, 1.0)`.
+pub fn Rng.next_f32(mut self: Rng) -> f32 {
+    let bits = (self.next_u64() >> 40u64).to_f32()
+    bits / 16777216.0
+}
+
+/// Inclusive integer in `[min, max]` (returns `min` if `max <= min`).
+pub fn Rng.range_i32(mut self: Rng, min: i32, max: i32) -> i32 {
+    if max <= min { return min }
+    let span = (max.to_i64() - min.to_i64() + 1i64).to_u64()
+    let offset = (self.next_u64() % span).to_i64()
+    (min.to_i64() + offset).to_i32()
+}
+
+/// Uniform float in `[min, max]`.
+pub fn Rng.range_f32(mut self: Rng, min: f32, max: f32) -> f32 {
+    if max <= min { return min }
+    min + (max - min) * self.next_f32()
+}
+
+/// Returns true with probability `prob` clamped to `[0.0, 1.0]`.
+pub fn Rng.chance(mut self: Rng, prob: f32) -> bool {
+    self.next_f32() < clamp_f32(prob, 0.0, 1.0)
+}

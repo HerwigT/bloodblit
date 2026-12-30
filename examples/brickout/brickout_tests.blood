@@ -1,0 +1,37 @@
+/// Headless integration tests for the Brickout example game.
+namespace brickout_tests
+
+test "Brickout launches ball, moves paddle, and renders non-blank pixels" {
+    let (textures, ball_tex) = brickout.create_textures()
+    let state = brickout.GameState.new(ball_tex)
+    let runner = bloodblit.HeadlessRunner.new(320u32, 240u32)
+
+    assert state.phase == .Ready
+    let start_x = state.paddle_x
+
+    // Launch with Space and move paddle right
+    runner.input.set_key(.Space, true)
+    runner.input.set_key(.Right, true)
+    assert runner.step(0.016667, mut state, textures, brickout.update, brickout.draw)
+    assert state.phase == .Playing
+    assert state.paddle_x > start_x
+
+    runner.input.set_key(.Space, false)
+    for _ in 0u64..15u64 {
+        assert runner.step(0.016667, mut state, textures, brickout.update, brickout.draw)
+    }
+    runner.input.set_key(.Right, false)
+
+    // Verify rendered framebuffer has arena background + brick/ball/HUD colors
+    assert runner.fb.pixel_at(0u32, 0u32).a == 255u8
+    let non_bg: u64 = 0u64
+    let bg = bloodblit.Color.from_hex(0x11131Au32)
+    for y in 0u32..runner.fb.height {
+        for x in 0u32..runner.fb.width {
+            if runner.fb.pixel_at(x, y) != bg {
+                non_bg += 1u64
+            }
+        }
+    }
+    assert non_bg > 5000u64
+}

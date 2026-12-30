@@ -1,0 +1,17 @@
+/// Launches Brickout in a native macOS or Linux GPU window via `bloodblit.desktop`.
+namespace brickout_desktop
+
+pub fn main() -> u8 {
+    let config = bloodblit.AppConfig {
+        title: "Brickout — bloodblit"
+        width: 640u32
+        height: 480u32
+        target_fps: 60u32
+        resizable: false
+    }
+    let (textures, ball_tex) = brickout.create_textures()
+    let game = brickout.GameState.new(ball_tex)
+    provide { ui.WindowHost } {
+        bloodblit.desktop.run(config, move game, textures, brickout.update, brickout.draw)
+    }
+}

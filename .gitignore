@@ -1,0 +1,10 @@
+.blood/
+*.wasm
+*.o
+*.so
+*.dylib
+*.a
+brickout-desktop
+build/
+dist/
+.DS_Store

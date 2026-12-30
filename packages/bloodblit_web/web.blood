@@ -1,0 +1,84 @@
+/// Pure-Blood WebAssembly surface helper that owns `DrawList`, `Framebuffer`, `TextureStore`,
+/// `Input`, `AudioMixer`, sound bank, and frame timing — ready to wrap inside `@export` C-ABI
+/// functions with `std.hot` handles (zero `std.Unsafe`).
+namespace bloodblit.web
+
+pub struct WebSurface {
+    pub input: bloodblit.Input
+    pub draw_list: bloodblit.DrawList
+    pub fb: bloodblit.Framebuffer
+    pub textures: bloodblit.TextureStore
+    pub mixer: bloodblit.AudioMixer
+    pub sounds: Vec<bloodblit.Sound>
+    pub elapsed: f64 = 0.0
+    pub frame: u64 = 0u64
+}
+
+pub fn WebSurface.new(width: u32, height: u32) -> WebSurface {
+    let w = if width == 0u32 { 640u32 } else { width }
+    let h = if height == 0u32 { 480u32 } else { height }
+    WebSurface {
+        input: bloodblit.Input.new()
+        draw_list: bloodblit.DrawList.new(w, h)
+        fb: bloodblit.Framebuffer.new(w, h)
+        textures: bloodblit.TextureStore.new()
+        mixer: bloodblit.AudioMixer.new()
+        sounds: []
+        elapsed: 0.0
+        frame: 0u64
+    }
+}
+
+pub fn WebSurface.set_dom_key(mut s: WebSurface, dom_code: u32, down: bool) {
+    let k = bloodblit.Key.from_dom_code(dom_code)
+    if !(k is .Unknown) {
+        s.input.set_key(k, down)
+    }
+}
+
+pub fn WebSurface.set_mouse_pos(mut s: WebSurface, x: f32, y: f32) {
+    s.input.set_mouse_pos(bloodblit.Vec2.new(x, y))
+}
+
+pub fn WebSurface.set_mouse_button(mut s: WebSurface, button_ix: u32, down: bool) {
+    s.input.set_mouse_button(bloodblit.MouseButton.from_index(button_ix), down)
+}
+
+pub fn WebSurface.add_mouse_wheel(mut s: WebSurface, delta: f32) {
+    s.input.add_mouse_wheel(delta)
+}
+
+/// Advances one frame, renders into `s.fb`, and copies RGBA8 bytes into `rgba_out`.
+/// Returns bytes written (`0` if the game returned `false` to stop).
+pub fn WebSurface.step_into<G>(
+    mut s: WebSurface,
+    dt_sec: f32,
+    mut game: G,
+    mut rgba_out: [u8],
+    update: |mut G, bloodblit.Input, bloodblit.FrameInfo| -> bool from { update },
+    draw: |G, mut bloodblit.DrawList| -> () from { draw },
+) -> u32 {
+    let dt = bloodblit.clamp_f32(dt_sec, 0.001, 0.05)
+    let info = bloodblit.FrameInfo {
+        dt
+        elapsed: s.elapsed
+        frame: s.frame
+        fps: if dt > 0.0001 { 1.0 / dt } else { 0.0 }
+        width: s.fb.width
+        height: s.fb.height
+    }
+    let keep = update(mut game, s.input, info)
+    s.draw_list.reset(s.fb.width, s.fb.height)
+    draw(game, mut s.draw_list)
+    bloodblit.render(s.draw_list, s.textures, mut s.fb)
+    s.elapsed = s.elapsed + dt.to_f64()
+    s.frame += 1u64
+    s.input.begin_frame()
+    let written = s.fb.copy_into(mut rgba_out).to_u32()
+    if keep { written } else { 0u32 }
+}
+
+/// Mixes active voices into an interleaved stereo `f32` PCM buffer.
+pub fn WebSurface.fill_audio(mut s: WebSurface, mut out_interleaved: [f32]) -> u32 {
+    s.mixer.mix_stereo(s.sounds.view_of(), mut out_interleaved).to_u32()
+}

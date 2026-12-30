@@ -1,0 +1,13 @@
+/// Native macOS and Linux desktop launcher for Brickout.
+Package {
+    name: "brickout_desktop"
+    version: "0.1.0"
+    entry: "brickout_desktop.main"
+    caps: []
+    deps: [
+        Dep { name: "bloodblit" }
+        Dep { name: "bloodblit_desktop" }
+        Dep { name: "brickout" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

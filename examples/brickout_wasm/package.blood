@@ -1,0 +1,12 @@
+/// WebAssembly (`wasm32-unknown-unknown`) C-ABI build of Brickout.
+Package {
+    name: "brickout_wasm"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "bloodblit" }
+        Dep { name: "bloodblit_web" }
+        Dep { name: "brickout" }
+    ]
+    ffi: Ffi { symbols: ["bb_*"] }
+}

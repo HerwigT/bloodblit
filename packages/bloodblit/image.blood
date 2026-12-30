@@ -1,0 +1,186 @@
+/// Pure-Blood RGBA8 images, `TextureId`, and `TextureStore`.
+namespace bloodblit
+
+/// An owned RGBA8 image stored row-major (`pixels.len() == width * height * 4`).
+pub struct Image {
+    pub width: u32
+    pub height: u32
+    pub pixels: Vec<u8>
+}
+
+/// Allocates a solid-color image.
+pub fn Image.new(width: u32, height: u32, fill: Color) -> Image {
+    let count = width.to_u64() * height.to_u64()
+    let pixels: Vec<u8> = std.Vec.with_capacity_u8(count * 4u64)
+    for _ in 0u64..count {
+        pixels.push(fill.r)
+        pixels.push(fill.g)
+        pixels.push(fill.b)
+        pixels.push(fill.a)
+    }
+    Image { width, height, pixels }
+}
+
+/// Wraps an existing RGBA8 buffer. Traps if `pixels.len() != width * height * 4`.
+pub fn Image.from_rgba(width: u32, height: u32, move pixels: Vec<u8>) -> Image {
+    let expected = width.to_u64() * height.to_u64() * 4u64
+    assert pixels.len() == expected
+    Image { width, height, pixels: move pixels }
+}
+
+/// Generates a procedural checkerboard sprite.
+pub fn Image.checker(width: u32, height: u32, cell: u32, a: Color, b: Color) -> Image {
+    let step = if cell == 0u32 { 1u32 } else { cell }
+    let img = Image.new(width, height, a)
+    for y in 0u32..height {
+        for x in 0u32..width {
+            let even = ((x / step) + (y / step)) % 2u32 == 0u32
+            img.set_pixel(x, y, if even { a } else { b })
+        }
+    }
+    img
+}
+
+/// Generates a crisp circular sprite (useful for balls, coins, bullets, and particles).
+pub fn Image.circle_sprite(diameter: u32, fill: Color, outline: Color) -> Image {
+    let img = Image.new(diameter, diameter, BLANK)
+    if diameter == 0u32 { return img }
+    let half = diameter.to_f32() * 0.5
+    let outer_r = max_f32(0.0, half - 0.35)
+    let inner_r = max_f32(0.0, outer_r - 1.25)
+    for y in 0u32..diameter {
+        for x in 0u32..diameter {
+            let dx = x.to_f32() + 0.5 - half
+            let dy = y.to_f32() + 0.5 - half
+            let d = std.f32.sqrt(dx * dx + dy * dy)
+            if d <= inner_r {
+                img.set_pixel(x, y, fill)
+            } else if d <= outer_r {
+                img.set_pixel(x, y, outline)
+            }
+        }
+    }
+    img
+}
+
+/// Reads the pixel at `(x, y)`, returning `BLANK` if out of bounds.
+pub fn Image.get_pixel(img: Image, x: u32, y: u32) -> Color {
+    if x >= img.width || y >= img.height { return BLANK }
+    let base = (y.to_u64() * img.width.to_u64() + x.to_u64()) * 4u64
+    Color {
+        r: img.pixels[base]
+        g: img.pixels[base + 1u64]
+        b: img.pixels[base + 2u64]
+        a: img.pixels[base + 3u64]
+    }
+}
+
+/// Sets the pixel at `(x, y)` if inside bounds.
+pub fn Image.set_pixel(mut img: Image, x: u32, y: u32, c: Color) {
+    if x >= img.width || y >= img.height { return }
+    let base = (y.to_u64() * img.width.to_u64() + x.to_u64()) * 4u64
+    img.pixels[base] = c.r
+    img.pixels[base + 1u64] = c.g
+    img.pixels[base + 2u64] = c.b
+    img.pixels[base + 3u64] = c.a
+}
+
+/// Fills an integer rectangle inside `img`.
+pub fn Image.fill_rect(mut img: Image, rect: Rect, c: Color) {
+    let x0 = max_f32(0.0, rect.x).to_u32()
+    let y0 = max_f32(0.0, rect.y).to_u32()
+    let x1 = min_f32(img.width.to_f32(), rect.x + rect.w).to_u32()
+    let y1 = min_f32(img.height.to_f32(), rect.y + rect.h).to_u32()
+    for y in y0..y1 {
+        for x in x0..x1 {
+            img.set_pixel(x, y, c)
+        }
+    }
+}
+
+/// Mirrors `img` horizontally in place.
+pub fn Image.flip_h(mut img: Image) {
+    let half = img.width / 2u32
+    for y in 0u32..img.height {
+        for x in 0u32..half {
+            let rx = img.width - 1u32 - x
+            let a = img.get_pixel(x, y)
+            let b = img.get_pixel(rx, y)
+            img.set_pixel(x, y, b)
+            img.set_pixel(rx, y, a)
+        }
+    }
+}
+
+/// Mirrors `img` vertically in place.
+pub fn Image.flip_v(mut img: Image) {
+    let half = img.height / 2u32
+    for y in 0u32..half {
+        let ry = img.height - 1u32 - y
+        for x in 0u32..img.width {
+            let a = img.get_pixel(x, y)
+            let b = img.get_pixel(x, ry)
+            img.set_pixel(x, y, b)
+            img.set_pixel(x, ry, a)
+        }
+    }
+}
+
+/// Encodes `img` as a binary PPM (`P6`) byte vector for easy debugging or export.
+pub fn Image.to_ppm_bytes(img: Image) -> Vec<u8> {
+    let header = "P6\n${img.width} ${img.height}\n255\n"
+    let out: Vec<u8> = std.Vec.with_capacity_u8(header.len() + img.width.to_u64() * img.height.to_u64() * 3u64)
+    for i in 0u64..header.len() {
+        out.push(header.byte(i))
+    }
+    let count = img.width.to_u64() * img.height.to_u64()
+    for i in 0u64..count {
+        let base = i * 4u64
+        out.push(img.pixels[base])
+        out.push(img.pixels[base + 1u64])
+        out.push(img.pixels[base + 2u64])
+    }
+    out
+}
+
+/// Opaque handle identifying a texture inside a `TextureStore`.
+@repr(C)
+@derive(Eq, Copy, Show)
+pub struct TextureId {
+    pub raw: u32 = 0u32
+}
+
+pub const TextureId.NONE: TextureId = TextureId { raw: 0u32 }
+
+pub fn TextureId.is_valid(id: TextureId) -> bool { id.raw != 0u32 }
+
+/// Collection of RGBA8 textures indexed by `TextureId` (1-based; `0` is `NONE`).
+pub struct TextureStore {
+    textures: Vec<Image> = []
+}
+
+pub fn TextureStore.new() -> TextureStore {
+    TextureStore { textures: [] }
+}
+
+pub fn TextureStore.len(store: TextureStore) -> u64 {
+    store.textures.len()
+}
+
+pub fn TextureStore.add(mut store: TextureStore, move img: Image) -> TextureId {
+    store.textures.push(move img)
+    TextureId { raw: store.textures.len().to_u32() }
+}
+
+pub fn TextureStore.get(store: TextureStore, id: TextureId) -> Option<view Image> {
+    if id.raw == 0u32 { return Option<view Image>.None }
+    store.textures.get_view((id.raw - 1u32).to_u64())
+}
+
+pub fn TextureStore.replace(mut store: TextureStore, id: TextureId, move img: Image) -> bool {
+    if id.raw == 0u32 { return false }
+    let ix = (id.raw - 1u32).to_u64()
+    if ix >= store.textures.len() { return false }
+    store.textures[ix] = move img
+    true
+}
