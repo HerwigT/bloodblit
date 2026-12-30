@@ -1,26 +1,32 @@
 /// Headless integration tests for the Brickout example game.
 namespace brickout_tests
 
-test "Brickout launches ball, moves paddle, and renders non-blank pixels" {
+test "Brickout launches ball, moves paddle without mouse snap, and renders deterministically" {
     let (textures, ball_tex) = brickout.create_textures()
     let state = brickout.GameState.new(ball_tex)
     let runner = bloodblit.HeadlessRunner.new(320u32, 240u32)
+    runner.ctx.textures = move textures
 
     assert state.phase == .Ready
     let start_x = state.paddle_x
 
-    // Launch with Space and move paddle right
-    runner.input.set_key(.Space, true)
-    runner.input.set_key(.Right, true)
-    assert runner.step(0.016667, mut state, textures, brickout.update, brickout.draw)
+    // Launch with Space and move paddle right (regression test for C3 mouse snap bug)
+    runner.ctx.input.set_key(.Space, true)
+    runner.ctx.input.set_key(.Right, true)
+    assert runner.step(0.016667, mut state, brickout.update, brickout.draw)
     assert state.phase == .Playing
     assert state.paddle_x > start_x
 
-    runner.input.set_key(.Space, false)
+    runner.ctx.input.set_key(.Space, false)
     for _ in 0u64..15u64 {
-        assert runner.step(0.016667, mut state, textures, brickout.update, brickout.draw)
+        assert runner.step(0.016667, mut state, brickout.update, brickout.draw)
     }
-    runner.input.set_key(.Right, false)
+    runner.ctx.input.set_key(.Right, false)
+
+    // Real mouse movement moves the paddle cleanly
+    runner.ctx.input.set_mouse_pos(bloodblit.Vec2.new(80.0, 120.0))
+    assert runner.step(0.016667, mut state, brickout.update, brickout.draw)
+    assert state.paddle_x < start_x
 
     // Verify rendered framebuffer has arena background + brick/ball/HUD colors
     assert runner.fb.pixel_at(0u32, 0u32).a == 255u8
@@ -34,4 +40,46 @@ test "Brickout launches ball, moves paddle, and renders non-blank pixels" {
         }
     }
     assert non_bg > 5000u64
+
+    // Deterministic replay produces identical framebuffer hash
+    let h1 = runner.fb.hash()
+    let (textures2, ball_tex2) = brickout.create_textures()
+    let state2 = brickout.GameState.new(ball_tex2)
+    let runner2 = bloodblit.HeadlessRunner.new(320u32, 240u32)
+    runner2.ctx.textures = move textures2
+    runner2.ctx.input.set_key(.Space, true)
+    runner2.ctx.input.set_key(.Right, true)
+    assert runner2.step(0.016667, mut state2, brickout.update, brickout.draw)
+    runner2.ctx.input.set_key(.Space, false)
+    for _ in 0u64..15u64 {
+        assert runner2.step(0.016667, mut state2, brickout.update, brickout.draw)
+    }
+    runner2.ctx.input.set_key(.Right, false)
+    runner2.ctx.input.set_mouse_pos(bloodblit.Vec2.new(80.0, 120.0))
+    assert runner2.step(0.016667, mut state2, brickout.update, brickout.draw)
+    assert runner2.fb.hash() == h1
+}
+
+test "Brickout launches on tap and moves paddle smoothly on touch drag" {
+    let (textures, ball_tex) = brickout.create_textures()
+    let state = brickout.GameState.new(ball_tex)
+    let runner = bloodblit.HeadlessRunner.new(320u32, 240u32)
+    runner.ctx.textures = move textures
+
+    assert state.phase == .Ready
+    // Tap at x=60 (world x=120) launches the ball and moves paddle left
+    runner.ctx.input.set_touch(1i32, true, bloodblit.Vec2.new(60.0, 200.0))
+    assert runner.step(0.016667, mut state, brickout.update, brickout.draw)
+    assert state.phase == .Playing
+    let after_left = state.paddle_x
+    assert after_left < 200.0
+
+    // Drag to x=250 (world x=500) moves paddle right
+    runner.ctx.input.set_touch(1i32, true, bloodblit.Vec2.new(250.0, 200.0))
+    assert runner.step(0.016667, mut state, brickout.update, brickout.draw)
+    assert state.paddle_x > 400.0
+
+    runner.ctx.input.set_touch(1i32, false, bloodblit.Vec2.new(250.0, 200.0))
+    assert runner.step(0.016667, mut state, brickout.update, brickout.draw)
+    assert state.phase == .Playing
 }

@@ -1,8 +1,11 @@
-/// Frame-buffered keyboard and mouse input state.
+/// Frame-buffered keyboard, text, mouse, and gamepad input state.
 namespace bloodblit
 
-pub const KEY_COUNT: u64 = 64u64
+pub const KEY_COUNT: u64 = 128u64
 pub const MOUSE_BUTTON_COUNT: u64 = 3u64
+pub const CHAR_QUEUE_CAP: u32 = 16u32
+pub const GAMEPAD_AXIS_COUNT: u32 = 4u32
+pub const MAX_TOUCH_POINTS: u64 = 8u64
 
 /// Keyboard keys supported by `bloodblit`.
 @derive(Eq, Copy, Show)
@@ -70,10 +73,28 @@ pub enum Key {
     F10
     F11
     F12
+    Minus
+    Equal
+    LeftBracket
+    RightBracket
+    Backslash
+    Semicolon
+    Apostrophe
+    Grave
+    Comma
+    Period
+    Slash
+    Delete
+    Home
+    End
+    PageUp
+    PageDown
+    CapsLock
+    Insert
     Unknown
 }
 
-/// Maps a `Key` to its slot index in `Input`'s fixed state array (`0..63`, `63` = `Unknown`).
+/// Maps a `Key` to its stable slot index in `Input`'s fixed state array (`0..127`, `127` = `Unknown`).
 pub fn Key.to_index(k: Key) -> u64 {
     match k {
         .A => 0u64
@@ -139,11 +160,117 @@ pub fn Key.to_index(k: Key) -> u64 {
         .F10 => 60u64
         .F11 => 61u64
         .F12 => 62u64
-        .Unknown => 63u64
+        .Minus => 63u64
+        .Equal => 64u64
+        .LeftBracket => 65u64
+        .RightBracket => 66u64
+        .Backslash => 67u64
+        .Semicolon => 68u64
+        .Apostrophe => 69u64
+        .Grave => 70u64
+        .Comma => 71u64
+        .Period => 72u64
+        .Slash => 73u64
+        .Delete => 74u64
+        .Home => 75u64
+        .End => 76u64
+        .PageUp => 77u64
+        .PageDown => 78u64
+        .CapsLock => 79u64
+        .Insert => 80u64
+        .Unknown => 127u64
     }
 }
 
-/// Maps an ASCII/DOM `keyCode` integer (used by WebAssembly host & tests) to `Key`.
+/// Inverse of `Key.to_index`, used by the `event.code`-based browser host.
+pub fn Key.from_id(id: u32) -> Key {
+    match id {
+        0u32 => .A
+        1u32 => .B
+        2u32 => .C
+        3u32 => .D
+        4u32 => .E
+        5u32 => .F
+        6u32 => .G
+        7u32 => .H
+        8u32 => .I
+        9u32 => .J
+        10u32 => .K
+        11u32 => .L
+        12u32 => .M
+        13u32 => .N
+        14u32 => .O
+        15u32 => .P
+        16u32 => .Q
+        17u32 => .R
+        18u32 => .S
+        19u32 => .T
+        20u32 => .U
+        21u32 => .V
+        22u32 => .W
+        23u32 => .X
+        24u32 => .Y
+        25u32 => .Z
+        26u32 => .Num0
+        27u32 => .Num1
+        28u32 => .Num2
+        29u32 => .Num3
+        30u32 => .Num4
+        31u32 => .Num5
+        32u32 => .Num6
+        33u32 => .Num7
+        34u32 => .Num8
+        35u32 => .Num9
+        36u32 => .Left
+        37u32 => .Right
+        38u32 => .Up
+        39u32 => .Down
+        40u32 => .Space
+        41u32 => .Enter
+        42u32 => .Escape
+        43u32 => .Tab
+        44u32 => .Backspace
+        45u32 => .LeftShift
+        46u32 => .RightShift
+        47u32 => .LeftCtrl
+        48u32 => .RightCtrl
+        49u32 => .LeftAlt
+        50u32 => .RightAlt
+        51u32 => .F1
+        52u32 => .F2
+        53u32 => .F3
+        54u32 => .F4
+        55u32 => .F5
+        56u32 => .F6
+        57u32 => .F7
+        58u32 => .F8
+        59u32 => .F9
+        60u32 => .F10
+        61u32 => .F11
+        62u32 => .F12
+        63u32 => .Minus
+        64u32 => .Equal
+        65u32 => .LeftBracket
+        66u32 => .RightBracket
+        67u32 => .Backslash
+        68u32 => .Semicolon
+        69u32 => .Apostrophe
+        70u32 => .Grave
+        71u32 => .Comma
+        72u32 => .Period
+        73u32 => .Slash
+        74u32 => .Delete
+        75u32 => .Home
+        76u32 => .End
+        77u32 => .PageUp
+        78u32 => .PageDown
+        79u32 => .CapsLock
+        80u32 => .Insert
+        _ => .Unknown
+    }
+}
+
+/// Maps a legacy ASCII/DOM `keyCode` integer to `Key`. Prefer `Key.from_id` with `event.code`.
 pub fn Key.from_dom_code(code: u32) -> Key {
     match code {
         65u32 => .A
@@ -194,6 +321,13 @@ pub fn Key.from_dom_code(code: u32) -> Key {
         16u32 => .LeftShift
         17u32 => .LeftCtrl
         18u32 => .LeftAlt
+        20u32 => .CapsLock
+        33u32 => .PageUp
+        34u32 => .PageDown
+        35u32 => .End
+        36u32 => .Home
+        45u32 => .Insert
+        46u32 => .Delete
         112u32 => .F1
         113u32 => .F2
         114u32 => .F3
@@ -206,11 +340,22 @@ pub fn Key.from_dom_code(code: u32) -> Key {
         121u32 => .F10
         122u32 => .F11
         123u32 => .F12
+        186u32 => .Semicolon
+        187u32 => .Equal
+        188u32 => .Comma
+        189u32 => .Minus
+        190u32 => .Period
+        191u32 => .Slash
+        192u32 => .Grave
+        219u32 => .LeftBracket
+        220u32 => .Backslash
+        221u32 => .RightBracket
+        222u32 => .Apostrophe
         _ => .Unknown
     }
 }
 
-/// Maps a Unicode scalar codepoint (`'a'..'z'`, `'A'..'Z'`, `'0'..'9'`, `' '`) to `Key`.
+/// Maps a Unicode scalar codepoint (ASCII alphanumeric, space, and common punctuation) to `Key`.
 pub fn Key.from_char_code(ch: u32) -> Key {
     if ch >= 97u32 && ch <= 122u32 {
         Key.from_dom_code(ch - 32u32)
@@ -218,10 +363,22 @@ pub fn Key.from_char_code(ch: u32) -> Key {
         Key.from_dom_code(ch)
     } else if ch >= 48u32 && ch <= 57u32 {
         Key.from_dom_code(ch)
-    } else if ch == 32u32 {
-        .Space
     } else {
-        .Unknown
+        match ch {
+            32u32 => .Space
+            45u32 => .Minus
+            61u32 => .Equal
+            91u32 => .LeftBracket
+            93u32 => .RightBracket
+            92u32 => .Backslash
+            59u32 => .Semicolon
+            39u32 => .Apostrophe
+            96u32 => .Grave
+            44u32 => .Comma
+            46u32 => .Period
+            47u32 => .Slash
+            _ => .Unknown
+        }
     }
 }
 
@@ -249,83 +406,294 @@ pub fn MouseButton.from_index(ix: u32) -> MouseButton {
     }
 }
 
-/// Snapshot of keyboard and pointer state with edge detection across frames.
+/// Standard gamepad buttons matching the W3C Gamepad API standard mapping (`0..=15`).
+@derive(Eq, Copy, Show)
+pub enum GamepadButton {
+    South
+    East
+    West
+    North
+    LeftBumper
+    RightBumper
+    LeftTrigger
+    RightTrigger
+    Select
+    Start
+    LeftStick
+    RightStick
+    DpadUp
+    DpadDown
+    DpadLeft
+    DpadRight
+}
+
+pub fn GamepadButton.bit(b: GamepadButton) -> u32 {
+    let shift: u32 = match b {
+        .South => 0u32
+        .East => 1u32
+        .West => 2u32
+        .North => 3u32
+        .LeftBumper => 4u32
+        .RightBumper => 5u32
+        .LeftTrigger => 6u32
+        .RightTrigger => 7u32
+        .Select => 8u32
+        .Start => 9u32
+        .LeftStick => 10u32
+        .RightStick => 11u32
+        .DpadUp => 12u32
+        .DpadDown => 13u32
+        .DpadLeft => 14u32
+        .DpadRight => 15u32
+    }
+    1u32 << shift
+}
+
+/// Active or inactive touch contact tracked by `Input`.
+@derive(Eq, Copy, Show)
+pub struct TouchPoint {
+    pub active: bool = false
+    pub id: i32 = 0i32
+    pub pos: Vec2 = Vec2.ZERO
+    pub prev_pos: Vec2 = Vec2.ZERO
+}
+
+/// Snapshot of keyboard, text input, pointer, touch, and gamepad state with edge detection.
 @derive(Copy)
 pub struct Input {
-    keys_curr: [bool; 64] = [false; 64]
-    keys_prev: [bool; 64] = [false; 64]
+    keys_curr: [bool; 128] = [false; 128]
+    keys_prev: [bool; 128] = [false; 128]
     mouse_curr: [bool; 3] = [false; 3]
     mouse_prev: [bool; 3] = [false; 3]
     pos: Vec2 = Vec2.ZERO
     prev_pos: Vec2 = Vec2.ZERO
+    has_mouse: bool = false
+    moved_this_frame: bool = false
     wheel: f32 = 0.0
+    chars: [u32; 16] = [0u32; 16]
+    char_len: u32 = 0u32
+    gp_connected: bool = false
+    gp_curr: u32 = 0u32
+    gp_prev: u32 = 0u32
+    gp_axes: [f32; 4] = [0.0; 4]
+    touches: [TouchPoint; 8] = [TouchPoint {}; 8]
+    touch_started_this_frame: bool = false
 }
 
 pub fn Input.new() -> Input {
     Input {}
 }
 
-/// Advances previous-frame snapshots and clears per-frame wheel delta.
-/// Call once at the start of each frame before polling host events.
-pub fn Input.begin_frame(mut self: Input) {
-    self.keys_prev = self.keys_curr
-    self.mouse_prev = self.mouse_curr
-    self.prev_pos = self.pos
-    self.wheel = 0.0
+/// Advances previous-frame snapshots and clears per-frame deltas and text input queue.
+/// Call once after each game tick before polling host events for the next frame.
+pub fn Input.begin_frame(mut inp: Input) {
+    inp.keys_prev = inp.keys_curr
+    inp.mouse_prev = inp.mouse_curr
+    inp.gp_prev = inp.gp_curr
+    inp.prev_pos = inp.pos
+    inp.moved_this_frame = false
+    inp.wheel = 0.0
+    inp.char_len = 0u32
+    for i in 0u64..MAX_TOUCH_POINTS {
+        if inp.touches[i].active {
+            inp.touches[i].prev_pos = inp.touches[i].pos
+        }
+    }
+    inp.touch_started_this_frame = false
 }
 
-pub fn Input.set_key(mut self: Input, key: Key, down: bool) {
+/// Clears all currently held keys, mouse buttons, touch points, and gamepad state (call on window/tab blur).
+pub fn Input.clear_held(mut inp: Input) {
+    for i in 0u64..128u64 {
+        inp.keys_curr[i] = false
+    }
+    for i in 0u64..3u64 {
+        inp.mouse_curr[i] = false
+    }
+    for i in 0u64..MAX_TOUCH_POINTS {
+        inp.touches[i].active = false
+    }
+    inp.gp_curr = 0u32
+    inp.gp_axes = [0.0; 4]
+}
+
+pub fn Input.set_key(mut inp: Input, key: Key, down: bool) {
     let ix = key.to_index()
-    if ix < 63u64 {
-        self.keys_curr[ix] = down
+    if ix < 127u64 {
+        inp.keys_curr[ix] = down
     }
 }
 
-pub fn Input.set_mouse_button(mut self: Input, button: MouseButton, down: bool) {
-    self.mouse_curr[button.to_index()] = down
+pub fn Input.set_mouse_button(mut inp: Input, button: MouseButton, down: bool) {
+    inp.mouse_curr[button.to_index()] = down
 }
 
-pub fn Input.set_mouse_pos(mut self: Input, pos: Vec2) {
-    self.pos = pos
+pub fn Input.set_mouse_pos(mut inp: Input, pos: Vec2) {
+    if !inp.has_mouse {
+        inp.prev_pos = pos
+        inp.has_mouse = true
+    }
+    inp.pos = pos
+    inp.moved_this_frame = true
 }
 
-pub fn Input.add_mouse_wheel(mut self: Input, delta: f32) {
-    self.wheel = self.wheel + delta
+pub fn Input.add_mouse_wheel(mut inp: Input, delta: f32) {
+    inp.wheel = inp.wheel + delta
 }
 
-pub fn Input.is_key_down(self: Input, key: Key) -> bool {
+pub fn Input.push_char(mut inp: Input, codepoint: u32) {
+    if codepoint != 0u32 && inp.char_len < CHAR_QUEUE_CAP {
+        inp.chars[inp.char_len.to_u64()] = codepoint
+        inp.char_len = inp.char_len + 1u32
+    }
+}
+
+pub fn Input.char_count(inp: Input) -> u32 {
+    inp.char_len
+}
+
+pub fn Input.char_at(inp: Input, idx: u32) -> u32 {
+    if idx < inp.char_len { inp.chars[idx.to_u64()] } else { 0u32 }
+}
+
+pub fn Input.set_gamepad(mut inp: Input, connected: bool, buttons_mask: u32, ax0: f32, ax1: f32, ax2: f32, ax3: f32) {
+    inp.gp_connected = connected
+    if connected {
+        inp.gp_curr = buttons_mask
+        inp.gp_axes = [ax0, ax1, ax2, ax3]
+    } else {
+        inp.gp_curr = 0u32
+        inp.gp_axes = [0.0; 4]
+    }
+}
+
+pub fn Input.is_key_down(inp: Input, key: Key) -> bool {
     let ix = key.to_index()
-    if ix < 63u64 { self.keys_curr[ix] } else { false }
+    if ix < 127u64 { inp.keys_curr[ix] } else { false }
 }
 
-pub fn Input.is_key_up(self: Input, key: Key) -> bool {
-    !self.is_key_down(key)
+pub fn Input.is_key_up(inp: Input, key: Key) -> bool {
+    !inp.is_key_down(key)
 }
 
-pub fn Input.is_key_pressed(self: Input, key: Key) -> bool {
+pub fn Input.is_key_pressed(inp: Input, key: Key) -> bool {
     let ix = key.to_index()
-    if ix < 63u64 { self.keys_curr[ix] && !self.keys_prev[ix] } else { false }
+    if ix < 127u64 { inp.keys_curr[ix] && !inp.keys_prev[ix] } else { false }
 }
 
-pub fn Input.is_key_released(self: Input, key: Key) -> bool {
+pub fn Input.is_key_released(inp: Input, key: Key) -> bool {
     let ix = key.to_index()
-    if ix < 63u64 { !self.keys_curr[ix] && self.keys_prev[ix] } else { false }
+    if ix < 127u64 { !inp.keys_curr[ix] && inp.keys_prev[ix] } else { false }
 }
 
-pub fn Input.is_mouse_down(self: Input, button: MouseButton) -> bool {
-    self.mouse_curr[button.to_index()]
+pub fn Input.is_mouse_down(inp: Input, button: MouseButton) -> bool {
+    inp.mouse_curr[button.to_index()]
 }
 
-pub fn Input.is_mouse_pressed(self: Input, button: MouseButton) -> bool {
+pub fn Input.is_mouse_pressed(inp: Input, button: MouseButton) -> bool {
     let ix = button.to_index()
-    self.mouse_curr[ix] && !self.mouse_prev[ix]
+    inp.mouse_curr[ix] && !inp.mouse_prev[ix]
 }
 
-pub fn Input.is_mouse_released(self: Input, button: MouseButton) -> bool {
+pub fn Input.is_mouse_released(inp: Input, button: MouseButton) -> bool {
     let ix = button.to_index()
-    !self.mouse_curr[ix] && self.mouse_prev[ix]
+    !inp.mouse_curr[ix] && inp.mouse_prev[ix]
 }
 
-pub fn Input.mouse_pos(self: Input) -> Vec2 { self.pos }
-pub fn Input.mouse_delta(self: Input) -> Vec2 { self.pos.sub(self.prev_pos) }
-pub fn Input.mouse_wheel(self: Input) -> f32 { self.wheel }
+pub fn Input.mouse_pos(inp: Input) -> Vec2 { inp.pos }
+pub fn Input.mouse_delta(inp: Input) -> Vec2 { inp.pos.sub(inp.prev_pos) }
+pub fn Input.mouse_moved(inp: Input) -> bool { inp.moved_this_frame }
+pub fn Input.has_mouse_pos(inp: Input) -> bool { inp.has_mouse }
+pub fn Input.mouse_wheel(inp: Input) -> f32 { inp.wheel }
+
+pub fn Input.is_gamepad_connected(inp: Input) -> bool { inp.gp_connected }
+
+pub fn Input.is_gamepad_down(inp: Input, btn: GamepadButton) -> bool {
+    (inp.gp_curr & btn.bit()) != 0u32
+}
+
+pub fn Input.is_gamepad_pressed(inp: Input, btn: GamepadButton) -> bool {
+    let b = btn.bit()
+    (inp.gp_curr & b) != 0u32 && (inp.gp_prev & b) == 0u32
+}
+
+pub fn Input.is_gamepad_released(inp: Input, btn: GamepadButton) -> bool {
+    let b = btn.bit()
+    (inp.gp_curr & b) == 0u32 && (inp.gp_prev & b) != 0u32
+}
+
+pub fn Input.gamepad_axis(inp: Input, axis: u32) -> f32 {
+    if axis < GAMEPAD_AXIS_COUNT { inp.gp_axes[axis.to_u64()] } else { 0.0 }
+}
+
+/// Updates or registers a touch point by host pointer `id`.
+pub fn Input.set_touch(mut inp: Input, id: i32, active: bool, pos: Vec2) {
+    for i in 0u64..MAX_TOUCH_POINTS {
+        if inp.touches[i].active && inp.touches[i].id == id {
+            if active {
+                inp.touches[i].pos = pos
+            } else {
+                inp.touches[i].active = false
+            }
+            return
+        }
+    }
+    if active {
+        for i in 0u64..MAX_TOUCH_POINTS {
+            if !inp.touches[i].active {
+                inp.touches[i] = TouchPoint { active: true, id, pos, prev_pos: pos }
+                inp.touch_started_this_frame = true
+                return
+            }
+        }
+    }
+}
+
+pub fn Input.touch_count(inp: Input) -> u32 {
+    let n: u32 = 0u32
+    for i in 0u64..MAX_TOUCH_POINTS {
+        if inp.touches[i].active { n = n + 1u32 }
+    }
+    n
+}
+
+pub fn Input.is_touch_active(inp: Input) -> bool {
+    inp.touch_count() > 0u32
+}
+
+pub fn Input.was_tapped(inp: Input) -> bool {
+    inp.touch_started_this_frame
+}
+
+pub fn Input.touch_pos(inp: Input, index: u32) -> Vec2 {
+    let seen: u32 = 0u32
+    for i in 0u64..MAX_TOUCH_POINTS {
+        if inp.touches[i].active {
+            if seen == index { return inp.touches[i].pos }
+            seen = seen + 1u32
+        }
+    }
+    Vec2.ZERO
+}
+
+pub fn Input.touch_delta(inp: Input, index: u32) -> Vec2 {
+    let seen: u32 = 0u32
+    for i in 0u64..MAX_TOUCH_POINTS {
+        if inp.touches[i].active {
+            if seen == index { return inp.touches[i].pos.sub(inp.touches[i].prev_pos) }
+            seen = seen + 1u32
+        }
+    }
+    Vec2.ZERO
+}
+
+pub fn Input.touch_id(inp: Input, index: u32) -> i32 {
+    let seen: u32 = 0u32
+    for i in 0u64..MAX_TOUCH_POINTS {
+        if inp.touches[i].active {
+            if seen == index { return inp.touches[i].id }
+            seen = seen + 1u32
+        }
+    }
+    -1i32
+}

@@ -12,6 +12,6 @@ pub fn main() -> u8 {
     let (textures, ball_tex) = brickout.create_textures()
     let game = brickout.GameState.new(ball_tex)
     provide { ui.WindowHost } {
-        bloodblit.desktop.run(config, move game, textures, brickout.update, brickout.draw)
+        bloodblit.desktop.run(config, move game, move textures, brickout.update, brickout.draw)
     }
 }

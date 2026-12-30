@@ -1,15 +1,15 @@
-/// Pure-Blood WebAssembly surface helper that owns `DrawList`, `Framebuffer`, `TextureStore`,
-/// `Input`, `AudioMixer`, sound bank, and frame timing — ready to wrap inside `@export` C-ABI
-/// functions with `std.hot` handles (zero `std.Unsafe`).
+/// Pure-Blood WebAssembly surface and generic `WebHost<G>` handle helpers.
+/// Renders directly into the caller-supplied RGBA8 slice (zero intermediate framebuffer copy)
+/// and provides reusable `std.hot` lifecycle functions so games need only thin `@export` shims.
 namespace bloodblit.web
 
 pub struct WebSurface {
-    pub input: bloodblit.Input
+    pub ctx: bloodblit.Context
     pub draw_list: bloodblit.DrawList
-    pub fb: bloodblit.Framebuffer
-    pub textures: bloodblit.TextureStore
     pub mixer: bloodblit.AudioMixer
     pub sounds: Vec<bloodblit.Sound>
+    pub width: u32
+    pub height: u32
     pub elapsed: f64 = 0.0
     pub frame: u64 = 0u64
 }
@@ -18,67 +18,239 @@ pub fn WebSurface.new(width: u32, height: u32) -> WebSurface {
     let w = if width == 0u32 { 640u32 } else { width }
     let h = if height == 0u32 { 480u32 } else { height }
     WebSurface {
-        input: bloodblit.Input.new()
+        ctx: bloodblit.Context.new(w, h)
         draw_list: bloodblit.DrawList.new(w, h)
-        fb: bloodblit.Framebuffer.new(w, h)
-        textures: bloodblit.TextureStore.new()
         mixer: bloodblit.AudioMixer.new()
         sounds: []
+        width: w
+        height: h
         elapsed: 0.0
         frame: 0u64
+    }
+}
+
+pub fn WebSurface.set_key_id(mut s: WebSurface, key_id: u32, down: bool) {
+    let k = bloodblit.Key.from_id(key_id)
+    if !(k is .Unknown) {
+        s.ctx.input.set_key(k, down)
     }
 }
 
 pub fn WebSurface.set_dom_key(mut s: WebSurface, dom_code: u32, down: bool) {
     let k = bloodblit.Key.from_dom_code(dom_code)
     if !(k is .Unknown) {
-        s.input.set_key(k, down)
+        s.ctx.input.set_key(k, down)
     }
 }
 
+pub fn WebSurface.push_char(mut s: WebSurface, codepoint: u32) {
+    s.ctx.input.push_char(codepoint)
+}
+
+pub fn WebSurface.on_blur(mut s: WebSurface) {
+    s.ctx.input.clear_held()
+}
+
 pub fn WebSurface.set_mouse_pos(mut s: WebSurface, x: f32, y: f32) {
-    s.input.set_mouse_pos(bloodblit.Vec2.new(x, y))
+    s.ctx.input.set_mouse_pos(bloodblit.Vec2.new(x, y))
 }
 
 pub fn WebSurface.set_mouse_button(mut s: WebSurface, button_ix: u32, down: bool) {
-    s.input.set_mouse_button(bloodblit.MouseButton.from_index(button_ix), down)
+    s.ctx.input.set_mouse_button(bloodblit.MouseButton.from_index(button_ix), down)
 }
 
 pub fn WebSurface.add_mouse_wheel(mut s: WebSurface, delta: f32) {
-    s.input.add_mouse_wheel(delta)
+    s.ctx.input.add_mouse_wheel(delta)
 }
 
-/// Advances one frame, renders into `s.fb`, and copies RGBA8 bytes into `rgba_out`.
+pub fn WebSurface.set_touch(mut s: WebSurface, id: i32, active: bool, x: f32, y: f32) {
+    s.ctx.input.set_touch(id, active, bloodblit.Vec2.new(x, y))
+}
+
+pub fn WebSurface.set_gamepad(
+    mut s: WebSurface,
+    connected: bool,
+    buttons: u32,
+    ax0: f32,
+    ax1: f32,
+    ax2: f32,
+    ax3: f32,
+) {
+    s.ctx.input.set_gamepad(connected, buttons, ax0, ax1, ax2, ax3)
+}
+
+pub fn WebSurface.resize(mut s: WebSurface, width: u32, height: u32) {
+    if width > 0u32 && height > 0u32 {
+        s.width = width
+        s.height = height
+    }
+}
+
+pub fn WebSurface.set_sample_rate(mut s: WebSurface, hz: u32) {
+    s.mixer.set_sample_rate(hz)
+}
+
+pub fn WebSurface.load_save(mut s: WebSurface, data: [u8]) {
+    s.ctx.set_loaded_bytes(data)
+}
+
+pub fn WebSurface.poll_save(mut s: WebSurface, mut out: [u8]) -> u32 {
+    s.ctx.take_save_into(mut out)
+}
+
+/// Advances one frame, flushes queued audio into `s.mixer`, and rasterizes directly into `rgba_out`.
 /// Returns bytes written (`0` if the game returned `false` to stop).
 pub fn WebSurface.step_into<G>(
     mut s: WebSurface,
     dt_sec: f32,
     mut game: G,
     mut rgba_out: [u8],
-    update: |mut G, bloodblit.Input, bloodblit.FrameInfo| -> bool from { update },
+    update: |mut G, mut bloodblit.Context| -> bool from { update },
     draw: |G, mut bloodblit.DrawList| -> () from { draw },
 ) -> u32 {
     let dt = bloodblit.clamp_f32(dt_sec, 0.001, 0.05)
-    let info = bloodblit.FrameInfo {
+    s.ctx.info = bloodblit.FrameInfo {
         dt
         elapsed: s.elapsed
         frame: s.frame
         fps: if dt > 0.0001 { 1.0 / dt } else { 0.0 }
-        width: s.fb.width
-        height: s.fb.height
+        width: s.width
+        height: s.height
     }
-    let keep = update(mut game, s.input, info)
-    s.draw_list.reset(s.fb.width, s.fb.height)
+    let keep = update(mut game, mut s.ctx)
+    s.ctx.audio.flush_into(mut s.mixer)
+    s.draw_list.reset(s.width, s.height)
     draw(game, mut s.draw_list)
-    bloodblit.render(s.draw_list, s.textures, mut s.fb)
+    bloodblit.render_into(s.draw_list, s.ctx.textures, s.width, s.height, mut rgba_out)
     s.elapsed = s.elapsed + dt.to_f64()
     s.frame += 1u64
-    s.input.begin_frame()
-    let written = s.fb.copy_into(mut rgba_out).to_u32()
-    if keep { written } else { 0u32 }
+    s.ctx.input.begin_frame()
+    let expected = s.width.to_u64() * s.height.to_u64() * 4u64
+    let written = if expected < rgba_out.len() { expected } else { rgba_out.len() }
+    if keep { written.to_u32() } else { 0u32 }
 }
 
 /// Mixes active voices into an interleaved stereo `f32` PCM buffer.
 pub fn WebSurface.fill_audio(mut s: WebSurface, mut out_interleaved: [f32]) -> u32 {
     s.mixer.mix_stereo(s.sounds.view_of(), mut out_interleaved).to_u32()
+}
+
+/// Opaque session pair stored inside `std.hot` behind a `u64` handle for Wasm games.
+pub struct WebHost<G> {
+    pub surface: WebSurface
+    pub game: G
+}
+
+pub fn host_create<G: std.Storable>(move surface: WebSurface, move game: G) -> u64 {
+    let h = WebHost<G> { surface: move surface, game: move game }
+    match std.hot.try_box_new<WebHost<G>>(move h) {
+        .Ok(handle) => handle
+        .Err(_) => 0u64
+    }
+}
+
+pub fn host_key<G: std.Storable>(handle: u64, key_id: u32, down: u32) {
+    let .Some(h) = std.hot.try_box_take<WebHost<G>>(handle) else { return }
+    defer { std.hot.box_put<WebHost<G>>(handle, move h) }
+    h.surface.set_key_id(key_id, down != 0u32)
+}
+
+pub fn host_char<G: std.Storable>(handle: u64, codepoint: u32) {
+    let .Some(h) = std.hot.try_box_take<WebHost<G>>(handle) else { return }
+    defer { std.hot.box_put<WebHost<G>>(handle, move h) }
+    h.surface.push_char(codepoint)
+}
+
+pub fn host_blur<G: std.Storable>(handle: u64) {
+    let .Some(h) = std.hot.try_box_take<WebHost<G>>(handle) else { return }
+    defer { std.hot.box_put<WebHost<G>>(handle, move h) }
+    h.surface.on_blur()
+}
+
+pub fn host_mouse_move<G: std.Storable>(handle: u64, x: f32, y: f32) {
+    let .Some(h) = std.hot.try_box_take<WebHost<G>>(handle) else { return }
+    defer { std.hot.box_put<WebHost<G>>(handle, move h) }
+    h.surface.set_mouse_pos(x, y)
+}
+
+pub fn host_mouse_button<G: std.Storable>(handle: u64, button_ix: u32, down: u32) {
+    let .Some(h) = std.hot.try_box_take<WebHost<G>>(handle) else { return }
+    defer { std.hot.box_put<WebHost<G>>(handle, move h) }
+    h.surface.set_mouse_button(button_ix, down != 0u32)
+}
+
+pub fn host_mouse_wheel<G: std.Storable>(handle: u64, delta: f32) {
+    let .Some(h) = std.hot.try_box_take<WebHost<G>>(handle) else { return }
+    defer { std.hot.box_put<WebHost<G>>(handle, move h) }
+    h.surface.add_mouse_wheel(delta)
+}
+
+pub fn host_touch<G: std.Storable>(handle: u64, id: i32, active: u32, x: f32, y: f32) {
+    let .Some(h) = std.hot.try_box_take<WebHost<G>>(handle) else { return }
+    defer { std.hot.box_put<WebHost<G>>(handle, move h) }
+    h.surface.set_touch(id, active != 0u32, x, y)
+}
+
+pub fn host_gamepad<G: std.Storable>(
+    handle: u64,
+    connected: u32,
+    buttons: u32,
+    ax0: f32,
+    ax1: f32,
+    ax2: f32,
+    ax3: f32,
+) {
+    let .Some(h) = std.hot.try_box_take<WebHost<G>>(handle) else { return }
+    defer { std.hot.box_put<WebHost<G>>(handle, move h) }
+    h.surface.set_gamepad(connected != 0u32, buttons, ax0, ax1, ax2, ax3)
+}
+
+pub fn host_resize<G: std.Storable>(handle: u64, width: u32, height: u32) {
+    let .Some(h) = std.hot.try_box_take<WebHost<G>>(handle) else { return }
+    defer { std.hot.box_put<WebHost<G>>(handle, move h) }
+    h.surface.resize(width, height)
+}
+
+pub fn host_set_sample_rate<G: std.Storable>(handle: u64, sample_rate: u32) {
+    let .Some(h) = std.hot.try_box_take<WebHost<G>>(handle) else { return }
+    defer { std.hot.box_put<WebHost<G>>(handle, move h) }
+    h.surface.set_sample_rate(sample_rate)
+}
+
+pub fn host_load<G: std.Storable>(handle: u64, data: [u8]) {
+    let .Some(h) = std.hot.try_box_take<WebHost<G>>(handle) else { return }
+    defer { std.hot.box_put<WebHost<G>>(handle, move h) }
+    let len = data.len()
+    h.surface.load_save(data[0u64..len])
+}
+
+pub fn host_save<G: std.Storable>(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<WebHost<G>>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebHost<G>>(handle, move h) }
+    let len = out.len()
+    h.surface.poll_save(mut out[0u64..len])
+}
+
+pub fn host_step<G: std.Storable>(
+    handle: u64,
+    dt_sec: f32,
+    mut rgba_out: [u8],
+    update: |mut G, mut bloodblit.Context| -> bool from { update },
+    draw: |G, mut bloodblit.DrawList| -> () from { draw },
+) -> u32 {
+    let .Some(h) = std.hot.try_box_take<WebHost<G>>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebHost<G>>(handle, move h) }
+    let len = rgba_out.len()
+    h.surface.step_into(dt_sec, mut h.game, mut rgba_out[0u64..len], update, draw)
+}
+
+pub fn host_audio<G: std.Storable>(handle: u64, mut pcm_out: [f32]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<WebHost<G>>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebHost<G>>(handle, move h) }
+    let len = pcm_out.len()
+    h.surface.fill_audio(mut pcm_out[0u64..len])
+}
+
+pub fn host_destroy<G: std.Storable>(handle: u64) {
+    let _ = std.hot.try_box_drop<WebHost<G>>(handle)
 }

@@ -1,10 +1,11 @@
 /// Native macOS and Linux GPU window backend for `bloodblit` built on Blood's `ui` package.
 Package {
-    name: "bloodblit_desktop"
+    name: "bloodblit.desktop"
     version: "0.1.0"
     caps: []
     deps: [
         Dep { name: "bloodblit" }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
     ]
 }

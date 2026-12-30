@@ -5,7 +5,7 @@ Package {
     caps: []
     deps: [
         Dep { name: "bloodblit" }
-        Dep { name: "bloodblit_web" }
+        Dep { name: "bloodblit.web" }
         Dep { name: "brickout" }
     ]
     ffi: Ffi { symbols: ["bb_*"] }

@@ -1,11 +1,17 @@
-/// Tests for `bloodblit.web.WebSurface`.
+/// Tests for `bloodblit.web.WebSurface` and `bloodblit.web.WebHost<G>`.
 namespace bloodblit_web_tests
 
 @derive(Copy)
-priv struct Dot { x: f32 = 10.0 }
+priv struct Dot { x: f32 = 10.0, saved: bool = false }
 
-priv fn dot_update(mut d: Dot, inp: bloodblit.Input, info: bloodblit.FrameInfo) -> bool {
-    if inp.is_key_down(.Right) { d.x = d.x + 120.0 * info.dt }
+priv fn dot_update(mut d: Dot, mut ctx: bloodblit.Context) -> bool {
+    if ctx.input.is_key_down(.Right) { d.x = d.x + 120.0 * ctx.info.dt }
+    if ctx.input.is_key_pressed(.Space) {
+        ctx.play_sound(0u32)
+        let bytes: [u8; 2] = [42u8, 7u8]
+        ctx.save_bytes(bytes)
+        d.saved = true
+    }
     true
 }
 
@@ -14,21 +20,53 @@ priv fn dot_draw(d: Dot, mut dl: bloodblit.DrawList) {
     dl.draw_rect(d.x, 8.0, 6.0, 6.0, bloodblit.BLOOD)
 }
 
-test "WebSurface steps input, renders RGBA bytes, and mixes audio" {
+test "WebSurface steps input, renders directly to RGBA slice, and mixes audio" {
     let surf = bloodblit.web.WebSurface.new(32u32, 24u32)
     surf.sounds.push(bloodblit.Sound.sfx_hit())
     let dot = Dot {}
-    surf.set_dom_key(39u32, true)
+    surf.set_key_id(bloodblit.Key.to_index(.Right).to_u32(), true)
     let rgba: Vec<u8> = std.Vec.filled<u8>(32u64 * 24u64 * 4u64, 0u8)
     let out = rgba.slice_mut(0u64, 32u64 * 24u64 * 4u64)
     let written = surf.step_into(0.05, mut dot, mut out, dot_update, dot_draw)
     assert written == 32u32 * 24u32 * 4u32
     assert dot.x > 15.0
-    assert surf.fb.pixel_at(0u32, 0u32) == bloodblit.BLACK
-    assert surf.fb.pixel_at(18u32, 10u32) == bloodblit.BLOOD
+    assert bloodblit.rgba_pixel_at(rgba.view_of(), 32u32, 24u32, 0u32, 0u32) == bloodblit.BLACK
+    assert bloodblit.rgba_pixel_at(rgba.view_of(), 32u32, 24u32, 18u32, 10u32) == bloodblit.BLOOD
 
     surf.mixer.play(0u32, 0.8, 1.0)
     let pcm: Vec<f32> = std.Vec.filled<f32>(128u64, 0.0)
     let audio_slice = pcm.slice_mut(0u64, 128u64)
     assert surf.fill_audio(mut audio_slice) == 64u32
+}
+
+test "WebHost handles full lifecycle, blur, save/load, and sample rate" {
+    let surf = bloodblit.web.WebSurface.new(32u32, 24u32)
+    surf.sounds.push(bloodblit.Sound.sfx_coin())
+    let handle = bloodblit.web.host_create<Dot>(move surf, Dot {})
+    assert handle != 0u64
+
+    bloodblit.web.host_set_sample_rate<Dot>(handle, 48000u32)
+    bloodblit.web.host_key<Dot>(handle, bloodblit.Key.to_index(.Space).to_u32(), 1u32)
+    bloodblit.web.host_key<Dot>(handle, bloodblit.Key.to_index(.Right).to_u32(), 1u32)
+    let rgba: Vec<u8> = std.Vec.filled<u8>(32u64 * 24u64 * 4u64, 0u8)
+    let out = rgba.slice_mut(0u64, 32u64 * 24u64 * 4u64)
+    let written = bloodblit.web.host_step<Dot>(handle, 0.05, mut out, dot_update, dot_draw)
+    assert written == 32u32 * 24u32 * 4u32
+    assert bloodblit.rgba_pixel_at(rgba.view_of(), 32u32, 24u32, 18u32, 10u32) == bloodblit.BLOOD
+
+    let save_buf: Vec<u8> = std.Vec.filled<u8>(16u64, 0u8)
+    let save_slice = save_buf.slice_mut(0u64, 16u64)
+    let sn = bloodblit.web.host_save<Dot>(handle, mut save_slice)
+    assert sn == 2u32
+    assert save_buf[0] == 42u8
+    assert save_buf[1] == 7u8
+
+    bloodblit.web.host_touch<Dot>(handle, 7i32, 1u32, 12.0, 18.0)
+    bloodblit.web.host_touch<Dot>(handle, 7i32, 0u32, 14.0, 18.0)
+    bloodblit.web.host_blur<Dot>(handle)
+    let pcm: Vec<f32> = std.Vec.filled<f32>(128u64, 0.0)
+    let audio_slice = pcm.slice_mut(0u64, 128u64)
+    assert bloodblit.web.host_audio<Dot>(handle, mut audio_slice) == 64u32
+
+    bloodblit.web.host_destroy<Dot>(handle)
 }

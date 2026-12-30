@@ -77,6 +77,10 @@ pub fn map_ui_button(b: ui.Button) -> bloodblit.MouseButton {
 pub fn apply_host_event(ev: ui.engine.HostEvent, mut input: bloodblit.Input) -> bool {
     if ev.kind == ui.engine.EV_QUIT {
         return false
+    } else if ev.kind == ui.engine.EV_BLUR {
+        input.clear_held()
+    } else if ev.kind == ui.engine.EV_TEXT {
+        if ev.a > 0i32 { input.push_char(ev.a.to_u32()) }
     } else if ev.kind == ui.engine.EV_KEY {
         let k = map_host_key(ev.a)
         if !(k is .Unknown) { input.set_key(k, true) }
@@ -114,12 +118,14 @@ priv fn draw_frame_view(s: FrameState, mut v: ui.View<FrameMsg>) {
 }
 
 /// Runs a `bloodblit` 2D game in a native macOS or Linux GPU window.
+/// Note: queued audio in `ctx.audio` is currently drained cleanly while native desktop audio
+/// output awaits a platform audio backend.
 /// Returns `0` on clean exit, or `2` if no native window renderer is available.
 pub fn run<S>(
     config: bloodblit.AppConfig,
     move state: S,
-    textures: bloodblit.TextureStore,
-    update: |mut S, bloodblit.Input, bloodblit.FrameInfo| -> bool from { update },
+    move textures: bloodblit.TextureStore,
+    update: |mut S, mut bloodblit.Context| -> bool from { update },
     draw: |S, mut bloodblit.DrawList| -> () from { draw },
 ) -> u8 needs { ui.WindowHost } {
     let w = config.width.to_f32()
@@ -131,7 +137,8 @@ pub fn run<S>(
     let text = ui.OutlineText {}
     let fb = bloodblit.Framebuffer.new(config.width, config.height)
     let list = bloodblit.DrawList.new(config.width, config.height)
-    let input = bloodblit.Input.new()
+    let ctx = bloodblit.Context.new(config.width, config.height)
+    ctx.textures = move textures
     let img_id = sh.replace_image(ui.ImageId.none(), fb.as_bytes(), config.width.to_u64(), config.height.to_u64())
     let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(
         32u64,
@@ -139,20 +146,29 @@ pub fn run<S>(
     )
 
     let target_fps = if config.target_fps > 0u32 { config.target_fps } else { 60u32 }
-    let wait_ms = (1000u32 / target_fps).to_u64()
-    let last_ns = std.perf.now_ns()
-    let start_ns = last_ns
+    let frame_period_ns: u64 = 1_000_000_000u64 / target_fps.to_u64()
+    let start_ns = std.perf.now_ns()
+    let last_ns = start_ns
+    let next_frame_ns = start_ns + frame_period_ns
     let frame_ix: u64 = 0u64
     let running = true
 
     while running && sh.is_open() {
-        input.begin_frame()
+        let poll_now = std.perf.now_ns()
+        let wait_ms: u64 = if next_frame_ns > poll_now {
+            (next_frame_ns - poll_now) / 1_000_000u64
+        } else {
+            0u64
+        }
         let n = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, 32u64)
             sh.poll_window(wait_ms, mut into, mut scene, text)
         }
         for i in 0u64..n {
-            if !apply_host_event(ev_buf.get(i), mut input) {
+            let ev = ev_buf.get(i)
+            if ev.kind == ui.engine.EV_RESIZE && config.resizable && ev.a > 0i32 && ev.b > 0i32 {
+                fb.resize(ev.a.to_u32(), ev.b.to_u32())
+            } else if !apply_host_event(ev, mut ctx.input) {
                 running = false
             }
         }
@@ -162,7 +178,11 @@ pub fn run<S>(
         let raw_dt = if now_ns >= last_ns { (now_ns - last_ns).to_f32() / 1000000000.0 } else { 1.0 / target_fps.to_f32() }
         let dt = bloodblit.clamp_f32(raw_dt, 0.001, 0.05)
         last_ns = now_ns
-        let info = bloodblit.FrameInfo {
+        next_frame_ns = next_frame_ns + frame_period_ns
+        if next_frame_ns < now_ns {
+            next_frame_ns = now_ns + frame_period_ns
+        }
+        ctx.info = bloodblit.FrameInfo {
             dt
             elapsed: (now_ns - start_ns).to_f64() / 1000000000.0
             frame: frame_ix
@@ -171,14 +191,15 @@ pub fn run<S>(
             height: fb.height
         }
 
-        if !update(mut state, input, info) {
+        if !update(mut state, mut ctx) {
             running = false
             break
         }
+        ctx.audio.clear()
 
         list.reset(fb.width, fb.height)
         draw(state, mut list)
-        bloodblit.render(list, textures, mut fb)
+        bloodblit.render(list, ctx.textures, mut fb)
         img_id = sh.replace_image(img_id, fb.as_bytes(), fb.width.to_u64(), fb.height.to_u64())
 
         let fs = FrameState { image: img_id, width: fb.width.to_f32(), height: fb.height.to_f32() }
@@ -186,6 +207,7 @@ pub fn run<S>(
         if !(kind is ui.engine.FrameKind.Idle) {
             let _ = sh.present(mut scene, kind, true)
         }
+        ctx.input.begin_frame()
         frame_ix += 1u64
     }
 

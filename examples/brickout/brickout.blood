@@ -52,17 +52,17 @@ pub struct Particle {
 pub struct GameState {
     pub phase: Phase = .Ready
     pub score: u32 = 0u32
+    pub high_score: u32 = 0u32
+    pub loaded_save: bool = false
     pub lives: u32 = 3u32
-    pub paddle_x: f32 = (WORLD_W - PADDLE_W) * 0.5
-    pub ball_pos: bloodblit.Vec2 = bloodblit.Vec2.new(WORLD_W * 0.5, PADDLE_Y - BALL_RADIUS - 2.0)
+    pub paddle_x: f32 = 272.0
+    pub ball_pos: bloodblit.Vec2 = bloodblit.Vec2 { x: 320.0, y: 428.0 }
     pub ball_vel: bloodblit.Vec2 = bloodblit.Vec2.new(210.0, -290.0)
     pub bricks: Vec<Brick> = []
     pub particles: Vec<Particle> = []
     pub ball_tex: bloodblit.TextureId = bloodblit.TextureId.NONE
     pub shake: f32 = 0.0
     pub rng: bloodblit.Rng = bloodblit.Rng.from_seed(0xC0FFEE_2026u64)
-    pub pending_sfx: Option<u32> = Option<u32>.None
-    pub last_mouse_x: f32 = WORLD_W * 0.5
 }
 
 priv fn row_color(row: u32) -> bloodblit.Color {
@@ -135,7 +135,6 @@ pub fn GameState.reset(mut s: GameState) {
     s.bricks = build_bricks()
     s.particles.clear()
     s.shake = 0.0
-    s.pending_sfx = Option<u32>.None
 }
 
 priv fn spawn_burst(mut s: GameState, center: bloodblit.Vec2, color: bloodblit.Color, count: u32) {
@@ -164,21 +163,27 @@ priv fn living_bricks(s: GameState) -> u32 {
     n
 }
 
-priv fn queue_sfx(mut s: GameState, id: u32) {
-    s.pending_sfx = .Some(id)
-}
-
-/// Consumes any SFX triggered during the last `update` tick.
-pub fn GameState.take_sfx(mut s: GameState) -> Option<u32> {
-    let out = s.pending_sfx
-    s.pending_sfx = Option<u32>.None
-    out
+priv fn record_score(mut s: GameState, points: u32, mut ctx: bloodblit.Context) {
+    s.score = s.score + points
+    if s.score > s.high_score {
+        s.high_score = s.score
+        let buf4: [u8; 4] = [0u8; 4]
+        std.bytes.store_u32_le_slice(mut buf4, 0u64, s.high_score)
+        ctx.save_bytes(buf4)
+    }
 }
 
 /// Advances Brickout by one frame. Returns `false` if the user pressed Escape.
-pub fn update(mut s: GameState, input: bloodblit.Input, info: bloodblit.FrameInfo) -> bool {
-    if input.is_key_pressed(.Escape) { return false }
-    let dt = info.dt
+pub fn update(mut s: GameState, mut ctx: bloodblit.Context) -> bool {
+    if !s.loaded_save {
+        s.loaded_save = true
+        let saved = ctx.loaded_bytes()
+        if saved.len() >= 4u64 {
+            s.high_score = std.bytes.load_u32_le(saved, 0u64)
+        }
+    }
+    if ctx.input.is_key_pressed(.Escape) { return false }
+    let dt = ctx.info.dt
 
     // Update particles and screen shake decay
     s.shake = bloodblit.approach_f32(s.shake, 0.0, dt * 28.0)
@@ -196,35 +201,48 @@ pub fn update(mut s: GameState, input: bloodblit.Input, info: bloodblit.FrameInf
     s.particles.truncate(write_i)
 
     // Restart on R
-    if input.is_key_pressed(.R) {
+    if ctx.input.is_key_pressed(.R) {
         s.reset()
         return true
     }
 
-    // Paddle control (keyboard OR mouse movement)
+    // Paddle control (keyboard, gamepad, OR actual mouse movement)
     let paddle_speed: f32 = 420.0
-    if input.is_key_down(.Left) || input.is_key_down(.A) {
+    if ctx.input.is_key_down(.Left) || ctx.input.is_key_down(.A) || ctx.input.is_gamepad_down(.DpadLeft) {
         s.paddle_x = s.paddle_x - paddle_speed * dt
     }
-    if input.is_key_down(.Right) || input.is_key_down(.D) {
+    if ctx.input.is_key_down(.Right) || ctx.input.is_key_down(.D) || ctx.input.is_gamepad_down(.DpadRight) {
         s.paddle_x = s.paddle_x + paddle_speed * dt
     }
-    let scale_x = if info.width > 0u32 { WORLD_W / info.width.to_f32() } else { 1.0 }
-    let mx = input.mouse_pos().x * scale_x
-    if std.f32.abs(mx - s.last_mouse_x) > 0.5 {
-        s.last_mouse_x = mx
-        s.paddle_x = mx - PADDLE_W * 0.5
+    if ctx.input.is_gamepad_connected() {
+        let ax = ctx.input.gamepad_axis(0u32)
+        if std.f32.abs(ax) > 0.08 {
+            s.paddle_x = s.paddle_x + ax * paddle_speed * dt
+        }
+    }
+    if ctx.input.is_touch_active() {
+        let scale_x = if ctx.info.width > 0u32 { WORLD_W / ctx.info.width.to_f32() } else { 1.0 }
+        s.paddle_x = ctx.input.touch_pos(0u32).x * scale_x - PADDLE_W * 0.5
+    } else if ctx.input.mouse_moved() {
+        let scale_x = if ctx.info.width > 0u32 { WORLD_W / ctx.info.width.to_f32() } else { 1.0 }
+        s.paddle_x = ctx.input.mouse_pos().x * scale_x - PADDLE_W * 0.5
     }
     s.paddle_x = bloodblit.clamp_f32(s.paddle_x, 8.0, WORLD_W - PADDLE_W - 8.0)
+
+    let action_pressed = ctx.input.is_key_pressed(.Space)
+        || ctx.input.is_mouse_pressed(.Left)
+        || ctx.input.was_tapped()
+        || ctx.input.is_gamepad_pressed(.South)
+        || ctx.input.is_gamepad_pressed(.Start)
 
     match s.phase {
         .Ready => {
             s.ball_pos = bloodblit.Vec2.new(s.paddle_x + PADDLE_W * 0.5, PADDLE_Y - BALL_RADIUS - 2.0)
-            if input.is_key_pressed(.Space) || input.is_mouse_pressed(.Left) {
+            if action_pressed {
                 s.phase = .Playing
                 let dir = if s.rng.chance(0.5) { 1.0 } else { -1.0 }
                 s.ball_vel = bloodblit.Vec2.new(190.0 * dir, -300.0)
-                queue_sfx(mut s, SFX_LAUNCH)
+                ctx.play_sound(SFX_LAUNCH)
             }
         }
         .Playing => {
@@ -234,16 +252,16 @@ pub fn update(mut s: GameState, input: bloodblit.Input, info: bloodblit.FrameInf
             if s.ball_pos.x - BALL_RADIUS < 8.0 {
                 s.ball_pos.x = 8.0 + BALL_RADIUS
                 s.ball_vel.x = std.f32.abs(s.ball_vel.x)
-                queue_sfx(mut s, SFX_HIT)
+                ctx.play_sound(SFX_HIT)
             } else if s.ball_pos.x + BALL_RADIUS > WORLD_W - 8.0 {
                 s.ball_pos.x = WORLD_W - 8.0 - BALL_RADIUS
                 s.ball_vel.x = -std.f32.abs(s.ball_vel.x)
-                queue_sfx(mut s, SFX_HIT)
+                ctx.play_sound(SFX_HIT)
             }
             if s.ball_pos.y - BALL_RADIUS < 44.0 {
                 s.ball_pos.y = 44.0 + BALL_RADIUS
                 s.ball_vel.y = std.f32.abs(s.ball_vel.y)
-                queue_sfx(mut s, SFX_HIT)
+                ctx.play_sound(SFX_HIT)
             }
 
             // Paddle bounce with angle control
@@ -259,7 +277,7 @@ pub fn update(mut s: GameState, input: bloodblit.Input, info: bloodblit.FrameInf
                 s.ball_vel = bloodblit.Vec2.new(std.f32.cos(angle) * speed, std.f32.sin(angle) * speed)
                 s.ball_pos.y = PADDLE_Y - BALL_RADIUS - 1.0
                 s.shake = 2.0
-                queue_sfx(mut s, SFX_HIT)
+                ctx.play_sound(SFX_HIT)
             }
 
             // Brick collisions
@@ -277,14 +295,14 @@ pub fn update(mut s: GameState, input: bloodblit.Input, info: bloodblit.FrameInf
                         }
                         s.bricks[i].hp = s.bricks[i].hp - 1u8
                         if s.bricks[i].hp == 0u8 {
-                            s.score = s.score + b.points
+                            record_score(mut s, b.points, mut ctx)
                             spawn_burst(mut s, center, b.color, 10u32)
                             s.shake = 4.0
                         } else {
                             spawn_burst(mut s, center, bloodblit.WHITE, 5u32)
                             s.shake = 2.5
                         }
-                        queue_sfx(mut s, SFX_BRICK)
+                        ctx.play_sound(SFX_BRICK)
                         break
                     }
                 }
@@ -305,11 +323,11 @@ pub fn update(mut s: GameState, input: bloodblit.Input, info: bloodblit.FrameInf
                     s.phase = .GameOver
                     s.shake = 8.0
                 }
-                queue_sfx(mut s, SFX_LOSE)
+                ctx.play_sound(SFX_LOSE)
             }
         }
         _ => {
-            if input.is_key_pressed(.Space) || input.is_key_pressed(.Enter) {
+            if action_pressed || ctx.input.is_key_pressed(.Enter) {
                 s.reset()
             }
         }
@@ -390,25 +408,25 @@ pub fn draw(s: GameState, mut dl: bloodblit.DrawList) {
 
     // HUD
     dl.draw_text("SCORE ${s.score}", 18.0, 14.0, 16.0, bloodblit.RAYWHITE)
+    dl.draw_text("BEST ${s.high_score}", WORLD_W * 0.5 - 52.0, 14.0, 16.0, bloodblit.LIGHTGRAY)
     dl.draw_text("LIVES ${s.lives}", WORLD_W - 144.0, 14.0, 16.0, bloodblit.GOLD)
-    dl.draw_text_centered("BLOODBLIT", WORLD_W * 0.5, 16.0, 12.0, bloodblit.BLOOD)
 
     match s.phase {
         .Ready => {
-            dl.draw_text_centered("PRESS SPACE TO LAUNCH", WORLD_W * 0.5, 290.0, 16.0, bloodblit.RAYWHITE)
-            dl.draw_text_centered("ARROWS / A-D / MOUSE", WORLD_W * 0.5, 318.0, 10.0, bloodblit.LIGHTGRAY)
+            dl.draw_text_centered("SPACE OR TAP TO LAUNCH", WORLD_W * 0.5, 290.0, 16.0, bloodblit.RAYWHITE)
+            dl.draw_text_centered("DRAG / MOUSE / ARROWS / PAD", WORLD_W * 0.5, 318.0, 10.0, bloodblit.LIGHTGRAY)
         }
         .Won => {
             dl.draw_rect(140.0, 220.0, 360.0, 96.0, bloodblit.BLACK.fade(0.75))
             dl.draw_rect_lines(bloodblit.Rect.new(140.0, 220.0, 360.0, 96.0), 2.0, bloodblit.GOLD)
             dl.draw_text_centered("YOU WIN!", WORLD_W * 0.5, 240.0, 24.0, bloodblit.GOLD)
-            dl.draw_text_centered("PRESS R OR SPACE", WORLD_W * 0.5, 280.0, 12.0, bloodblit.RAYWHITE)
+            dl.draw_text_centered("PRESS R, SPACE OR TAP", WORLD_W * 0.5, 280.0, 12.0, bloodblit.RAYWHITE)
         }
         .GameOver => {
             dl.draw_rect(140.0, 220.0, 360.0, 96.0, bloodblit.BLACK.fade(0.75))
             dl.draw_rect_lines(bloodblit.Rect.new(140.0, 220.0, 360.0, 96.0), 2.0, bloodblit.BLOOD)
             dl.draw_text_centered("GAME OVER", WORLD_W * 0.5, 240.0, 24.0, bloodblit.BLOOD)
-            dl.draw_text_centered("PRESS R OR SPACE", WORLD_W * 0.5, 280.0, 12.0, bloodblit.RAYWHITE)
+            dl.draw_text_centered("PRESS R, SPACE OR TAP", WORLD_W * 0.5, 280.0, 12.0, bloodblit.RAYWHITE)
         }
         .Playing => {}
     }

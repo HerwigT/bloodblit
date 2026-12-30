@@ -2,6 +2,8 @@
 namespace bloodblit
 
 /// One drawing or state command recorded by `DrawList`.
+/// All payloads are `Copy` — text bytes live in `DrawList.text_buf` with zero per-draw `str` clones.
+@derive(Copy)
 pub enum DrawCmd {
     Clear { color: Color }
     Line { a: Vec2, b: Vec2, thickness: f32, color: Color }
@@ -14,110 +16,117 @@ pub enum DrawCmd {
     TriangleFill { a: Vec2, b: Vec2, c: Vec2, color: Color }
     TriangleLines { a: Vec2, b: Vec2, c: Vec2, thickness: f32, color: Color }
     PolyFill { center: Vec2, sides: u32, radius: f32, rotation_deg: f32, color: Color }
-    Text { text: str, x: f32, y: f32, size: f32, color: Color }
+    Text { text_off: u32, text_len: u32, x: f32, y: f32, size: f32, color: Color }
     TexturePro { id: TextureId, src: Rect, dst: Rect, origin: Vec2, rotation_deg: f32, tint: Color }
     BeginCamera { camera: Camera2D }
     EndCamera
     BeginScissor { rect: Rect }
     EndScissor
+    SetBlendMode { mode: BlendMode }
 }
 
 /// Reusable per-frame immediate-mode 2D draw list.
 pub struct DrawList {
     pub cmds: Vec<DrawCmd> = []
+    pub text_buf: Vec<u8> = []
     pub width: u32 = 640u32
     pub height: u32 = 480u32
 }
 
 pub fn DrawList.new(width: u32, height: u32) -> DrawList {
-    DrawList { cmds: [], width, height }
+    DrawList { cmds: [], text_buf: [], width, height }
 }
 
-/// Clears recorded commands while keeping allocated buffer capacity.
-pub fn DrawList.reset(mut self: DrawList, width: u32, height: u32) {
-    self.cmds.clear()
-    self.width = width
-    self.height = height
+/// Clears recorded commands and text buffer while keeping allocated capacities.
+pub fn DrawList.reset(mut dl: DrawList, width: u32, height: u32) {
+    dl.cmds.clear()
+    dl.text_buf.clear()
+    dl.width = width
+    dl.height = height
 }
 
-pub fn DrawList.clear(mut self: DrawList, color: Color) {
-    self.cmds.push(.Clear { color })
+pub fn DrawList.clear(mut dl: DrawList, color: Color) {
+    dl.cmds.push(.Clear { color })
 }
 
-pub fn DrawList.draw_pixel(mut self: DrawList, x: f32, y: f32, color: Color) {
-    self.cmds.push(.RectFill { rect: Rect.new(x, y, 1.0, 1.0), color })
+pub fn DrawList.draw_pixel(mut dl: DrawList, x: f32, y: f32, color: Color) {
+    dl.cmds.push(.RectFill { rect: Rect.new(x, y, 1.0, 1.0), color })
 }
 
-pub fn DrawList.draw_line(mut self: DrawList, x1: f32, y1: f32, x2: f32, y2: f32, thickness: f32, color: Color) {
-    self.cmds.push(.Line { a: Vec2.new(x1, y1), b: Vec2.new(x2, y2), thickness, color })
+pub fn DrawList.draw_line(mut dl: DrawList, x1: f32, y1: f32, x2: f32, y2: f32, thickness: f32, color: Color) {
+    dl.cmds.push(.Line { a: Vec2.new(x1, y1), b: Vec2.new(x2, y2), thickness, color })
 }
 
-pub fn DrawList.draw_line_v(mut self: DrawList, a: Vec2, b: Vec2, thickness: f32, color: Color) {
-    self.cmds.push(.Line { a, b, thickness, color })
+pub fn DrawList.draw_line_v(mut dl: DrawList, a: Vec2, b: Vec2, thickness: f32, color: Color) {
+    dl.cmds.push(.Line { a, b, thickness, color })
 }
 
-pub fn DrawList.draw_rect(mut self: DrawList, x: f32, y: f32, w: f32, h: f32, color: Color) {
-    self.cmds.push(.RectFill { rect: Rect.new(x, y, w, h), color })
+pub fn DrawList.draw_rect(mut dl: DrawList, x: f32, y: f32, w: f32, h: f32, color: Color) {
+    dl.cmds.push(.RectFill { rect: Rect.new(x, y, w, h), color })
 }
 
-pub fn DrawList.draw_rect_rec(mut self: DrawList, rect: Rect, color: Color) {
-    self.cmds.push(.RectFill { rect, color })
+pub fn DrawList.draw_rect_rec(mut dl: DrawList, rect: Rect, color: Color) {
+    dl.cmds.push(.RectFill { rect, color })
 }
 
-pub fn DrawList.draw_rect_lines(mut self: DrawList, rect: Rect, thickness: f32, color: Color) {
-    self.cmds.push(.RectLines { rect, thickness, color })
+pub fn DrawList.draw_rect_lines(mut dl: DrawList, rect: Rect, thickness: f32, color: Color) {
+    dl.cmds.push(.RectLines { rect, thickness, color })
 }
 
-pub fn DrawList.draw_rect_rounded(mut self: DrawList, rect: Rect, radius: f32, color: Color) {
-    self.cmds.push(.RectRounded { rect, radius, color })
+pub fn DrawList.draw_rect_rounded(mut dl: DrawList, rect: Rect, radius: f32, color: Color) {
+    dl.cmds.push(.RectRounded { rect, radius, color })
 }
 
-pub fn DrawList.draw_rect_pro(mut self: DrawList, rect: Rect, origin: Vec2, rotation_deg: f32, color: Color) {
-    self.cmds.push(.RectPro { rect, origin, rotation_deg, color })
+pub fn DrawList.draw_rect_pro(mut dl: DrawList, rect: Rect, origin: Vec2, rotation_deg: f32, color: Color) {
+    dl.cmds.push(.RectPro { rect, origin, rotation_deg, color })
 }
 
-pub fn DrawList.draw_circle(mut self: DrawList, cx: f32, cy: f32, radius: f32, color: Color) {
-    self.cmds.push(.CircleFill { center: Vec2.new(cx, cy), radius, color })
+pub fn DrawList.draw_circle(mut dl: DrawList, cx: f32, cy: f32, radius: f32, color: Color) {
+    dl.cmds.push(.CircleFill { center: Vec2.new(cx, cy), radius, color })
 }
 
-pub fn DrawList.draw_circle_v(mut self: DrawList, center: Vec2, radius: f32, color: Color) {
-    self.cmds.push(.CircleFill { center, radius, color })
+pub fn DrawList.draw_circle_v(mut dl: DrawList, center: Vec2, radius: f32, color: Color) {
+    dl.cmds.push(.CircleFill { center, radius, color })
 }
 
-pub fn DrawList.draw_circle_lines(mut self: DrawList, center: Vec2, radius: f32, thickness: f32, color: Color) {
-    self.cmds.push(.CircleLines { center, radius, thickness, color })
+pub fn DrawList.draw_circle_lines(mut dl: DrawList, center: Vec2, radius: f32, thickness: f32, color: Color) {
+    dl.cmds.push(.CircleLines { center, radius, thickness, color })
 }
 
-pub fn DrawList.draw_triangle(mut self: DrawList, a: Vec2, b: Vec2, c: Vec2, color: Color) {
-    self.cmds.push(.TriangleFill { a, b, c, color })
+pub fn DrawList.draw_triangle(mut dl: DrawList, a: Vec2, b: Vec2, c: Vec2, color: Color) {
+    dl.cmds.push(.TriangleFill { a, b, c, color })
 }
 
-pub fn DrawList.draw_triangle_lines(mut self: DrawList, a: Vec2, b: Vec2, c: Vec2, thickness: f32, color: Color) {
-    self.cmds.push(.TriangleLines { a, b, c, thickness, color })
+pub fn DrawList.draw_triangle_lines(mut dl: DrawList, a: Vec2, b: Vec2, c: Vec2, thickness: f32, color: Color) {
+    dl.cmds.push(.TriangleLines { a, b, c, thickness, color })
 }
 
-pub fn DrawList.draw_poly(mut self: DrawList, center: Vec2, sides: u32, radius: f32, rotation_deg: f32, color: Color) {
-    self.cmds.push(.PolyFill { center, sides, radius, rotation_deg, color })
+pub fn DrawList.draw_poly(mut dl: DrawList, center: Vec2, sides: u32, radius: f32, rotation_deg: f32, color: Color) {
+    dl.cmds.push(.PolyFill { center, sides, radius, rotation_deg, color })
 }
 
-pub fn DrawList.draw_text(mut self: DrawList, text: str, x: f32, y: f32, size: f32, color: Color) {
-    self.cmds.push(.Text { text: text.clone(), x, y, size, color })
+pub fn DrawList.draw_text(mut dl: DrawList, text: str, x: f32, y: f32, size: f32, color: Color) {
+    let off = dl.text_buf.len().to_u32()
+    let bytes: [u8] = text
+    let len = bytes.len().to_u32()
+    dl.text_buf.push_bytes(bytes)
+    dl.cmds.push(.Text { text_off: off, text_len: len, x, y, size, color })
 }
 
 /// Draws text horizontally centered at `cx`.
-pub fn DrawList.draw_text_centered(mut self: DrawList, text: str, cx: f32, y: f32, size: f32, color: Color) {
+pub fn DrawList.draw_text_centered(mut dl: DrawList, text: str, cx: f32, y: f32, size: f32, color: Color) {
     let sz = measure_text(text, size)
-    self.cmds.push(.Text { text: text.clone(), x: cx - sz.x * 0.5, y, size, color })
+    dl.draw_text(text, cx - sz.x * 0.5, y, size, color)
 }
 
-pub fn DrawList.draw_texture(mut self: DrawList, id: TextureId, x: f32, y: f32, size: Vec2, tint: Color) {
+pub fn DrawList.draw_texture(mut dl: DrawList, id: TextureId, x: f32, y: f32, size: Vec2, tint: Color) {
     let src = Rect.new(0.0, 0.0, size.x, size.y)
     let dst = Rect.new(x, y, size.x, size.y)
-    self.cmds.push(.TexturePro { id, src, dst, origin: Vec2.ZERO, rotation_deg: 0.0, tint })
+    dl.cmds.push(.TexturePro { id, src, dst, origin: Vec2.ZERO, rotation_deg: 0.0, tint })
 }
 
 pub fn DrawList.draw_texture_ex(
-    mut self: DrawList,
+    mut dl: DrawList,
     id: TextureId,
     pos: Vec2,
     src_size: Vec2,
@@ -127,16 +136,16 @@ pub fn DrawList.draw_texture_ex(
 ) {
     let src = Rect.new(0.0, 0.0, src_size.x, src_size.y)
     let dst = Rect.new(pos.x, pos.y, src_size.x * scale, src_size.y * scale)
-    self.cmds.push(.TexturePro { id, src, dst, origin: Vec2.ZERO, rotation_deg, tint })
+    dl.cmds.push(.TexturePro { id, src, dst, origin: Vec2.ZERO, rotation_deg, tint })
 }
 
-pub fn DrawList.draw_texture_rec(mut self: DrawList, id: TextureId, src: Rect, pos: Vec2, tint: Color) {
-    let dst = Rect.new(pos.x, pos.y, src.w, src.h)
-    self.cmds.push(.TexturePro { id, src, dst, origin: Vec2.ZERO, rotation_deg: 0.0, tint })
+pub fn DrawList.draw_texture_rec(mut dl: DrawList, id: TextureId, src: Rect, pos: Vec2, tint: Color) {
+    let dst = Rect.new(pos.x, pos.y, std.f32.abs(src.w), std.f32.abs(src.h))
+    dl.cmds.push(.TexturePro { id, src, dst, origin: Vec2.ZERO, rotation_deg: 0.0, tint })
 }
 
 pub fn DrawList.draw_texture_pro(
-    mut self: DrawList,
+    mut dl: DrawList,
     id: TextureId,
     src: Rect,
     dst: Rect,
@@ -144,21 +153,58 @@ pub fn DrawList.draw_texture_pro(
     rotation_deg: f32,
     tint: Color,
 ) {
-    self.cmds.push(.TexturePro { id, src, dst, origin, rotation_deg, tint })
+    dl.cmds.push(.TexturePro { id, src, dst, origin, rotation_deg, tint })
 }
 
-pub fn DrawList.begin_mode_2d(mut self: DrawList, camera: Camera2D) {
-    self.cmds.push(.BeginCamera { camera })
+/// Draws a sprite frame from a `SpriteSheet` at `pos` with its natural frame dimensions.
+pub fn DrawList.draw_sprite(mut dl: DrawList, sheet: SpriteSheet, frame: u32, pos: Vec2, tint: Color) {
+    let src = sheet.frame_rect(frame)
+    let dst = Rect.new(pos.x, pos.y, src.w, src.h)
+    dl.cmds.push(.TexturePro { id: sheet.texture, src, dst, origin: Vec2.ZERO, rotation_deg: 0.0, tint })
 }
 
-pub fn DrawList.end_mode_2d(mut self: DrawList) {
-    self.cmds.push(.EndCamera)
+/// Draws a sprite frame with scaling, origin, rotation, and horizontal/vertical flip support.
+pub fn DrawList.draw_sprite_ex(
+    mut dl: DrawList,
+    sheet: SpriteSheet,
+    frame: u32,
+    dst: Rect,
+    origin: Vec2,
+    rotation_deg: f32,
+    flip_h: bool,
+    flip_v: bool,
+    tint: Color,
+) {
+    let r = sheet.frame_rect(frame)
+    let src = Rect.new(
+        r.x,
+        r.y,
+        if flip_h { -r.w } else { r.w },
+        if flip_v { -r.h } else { r.h },
+    )
+    dl.cmds.push(.TexturePro { id: sheet.texture, src, dst, origin, rotation_deg, tint })
 }
 
-pub fn DrawList.begin_scissor(mut self: DrawList, rect: Rect) {
-    self.cmds.push(.BeginScissor { rect })
+pub fn DrawList.begin_mode_2d(mut dl: DrawList, camera: Camera2D) {
+    dl.cmds.push(.BeginCamera { camera })
 }
 
-pub fn DrawList.end_scissor(mut self: DrawList) {
-    self.cmds.push(.EndScissor)
+pub fn DrawList.end_mode_2d(mut dl: DrawList) {
+    dl.cmds.push(.EndCamera)
+}
+
+pub fn DrawList.begin_scissor(mut dl: DrawList, rect: Rect) {
+    dl.cmds.push(.BeginScissor { rect })
+}
+
+pub fn DrawList.end_scissor(mut dl: DrawList) {
+    dl.cmds.push(.EndScissor)
+}
+
+pub fn DrawList.begin_blend_mode(mut dl: DrawList, mode: BlendMode) {
+    dl.cmds.push(.SetBlendMode { mode })
+}
+
+pub fn DrawList.end_blend_mode(mut dl: DrawList) {
+    dl.cmds.push(.SetBlendMode { mode: .Alpha })
 }

@@ -21,11 +21,76 @@ pub fn Image.new(width: u32, height: u32, fill: Color) -> Image {
     Image { width, height, pixels }
 }
 
-/// Wraps an existing RGBA8 buffer. Traps if `pixels.len() != width * height * 4`.
-pub fn Image.from_rgba(width: u32, height: u32, move pixels: Vec<u8>) -> Image {
+/// Errors returned when constructing, decoding, or encoding `Image` data.
+@derive(Eq, Copy, Show)
+pub enum ImageError {
+    InvalidDimensions
+    BufferLengthMismatch
+    DecodeFailed
+    UnsupportedFormat
+    PixelLimitExceeded
+}
+
+/// Wraps an existing RGBA8 buffer. Fails if dimensions are zero or buffer length mismatches.
+pub fn Image.from_rgba(width: u32, height: u32, move pixels: Vec<u8>) -> Image fails { ImageError } {
+    if width == 0u32 || height == 0u32 { fail .InvalidDimensions }
     let expected = width.to_u64() * height.to_u64() * 4u64
-    assert pixels.len() == expected
+    if pixels.len() != expected { fail .BufferLengthMismatch }
     Image { width, height, pixels: move pixels }
+}
+
+/// Decodes PNG, JPEG, GIF, WebP, BMP, QOI, PPM, TGA, or TIFF bytes using Blood's pure `image` package.
+pub fn Image.decode(bytes: [u8]) -> Image fails { ImageError } {
+    Image.decode_with_limit(bytes, image.DEFAULT_MAX_PIXELS)?
+}
+
+/// Decodes encoded image bytes with an explicit maximum pixel budget.
+pub fn Image.decode_with_limit(bytes: [u8], max_pixels: u64) -> Image fails { ImageError } {
+    let caps = image.Caps { max_pixels, max_chunks: image.DEFAULT_MAX_CHUNKS }
+    let decoded = try {
+        image.decode(bytes, caps)?
+    } catch {
+        image.Error.Unsupported => fail ImageError.UnsupportedFormat
+        image.Error.PixelLimit { .. } => fail ImageError.PixelLimitExceeded
+        image.Error.Malformed => fail ImageError.DecodeFailed
+    }
+    Image { width: decoded.w, height: decoded.h, pixels: move decoded.pixels }
+}
+
+/// Encodes `img` as PNG bytes using Blood's pure `image` package.
+pub fn Image.to_png_bytes(img: Image) -> Vec<u8> fails { ImageError } {
+    let src = image.Image { w: img.width, h: img.height, pixels: img.pixels.clone() }
+    try {
+        image.png_encode(src)?
+    } catch {
+        image.Error.Unsupported => fail ImageError.UnsupportedFormat
+        image.Error.PixelLimit { .. } => fail ImageError.PixelLimitExceeded
+        image.Error.Malformed => fail ImageError.DecodeFailed
+    }
+}
+
+/// Builds a pixel-art `Image` from an ASCII grid string (ignoring `\r` and `\n`).
+pub fn Image.from_ascii_art(width: u32, height: u32, art: str, palette: |u8| -> Color from { palette }) -> Image {
+    let img = Image.new(width, height, BLANK)
+    let bytes: [u8] = art
+    let total = width.to_u64() * height.to_u64()
+    let px: u64 = 0u64
+    for i in 0u64..bytes.len() {
+        if px >= total { break }
+        let ch = bytes[i]
+        if ch != 10u8 && ch != 13u8 {
+            let x = (px % width.to_u64()).to_u32()
+            let y = (px / width.to_u64()).to_u32()
+            img.set_pixel(x, y, palette(ch))
+            px += 1u64
+        }
+    }
+    img
+}
+
+/// Borrows the raw RGBA8 pixel buffer.
+pub fn Image.as_bytes(img: Image) -> [u8] {
+    img.pixels.view_of()
 }
 
 /// Generates a procedural checkerboard sprite.
