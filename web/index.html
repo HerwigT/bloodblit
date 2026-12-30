@@ -94,12 +94,14 @@
         <button id="fullscreen" type="button">Fullscreen</button>
       </div>
     </div>
+    <div id="error-box" role="alert" style="display:none;color:#fca5a5;background:#2b1518;border:1px solid #7f1d1d;border-radius:6px;padding:10px;font-size:12px;white-space:pre-wrap;word-break:break-word;"></div>
     <canvas id="game" width="640" height="480"></canvas>
     <div class="hint">Drag or ← / → / A / D to move · Tap or Space to launch · R to restart</div>
   </main>
   <script type="module">
     import { startBloodblit } from './bloodblit.js'
     const fpsEl = document.getElementById('fps')
+    const errBox = document.getElementById('error-box')
     const fsBtn = document.getElementById('fullscreen')
     const canvas = document.getElementById('game')
     startBloodblit('./brickout.wasm', canvas, {
@@ -112,6 +114,12 @@
       fsBtn.addEventListener('click', () => app.toggleFullscreen())
     }).catch((err) => {
       fpsEl.textContent = 'load error'
+      if (errBox) {
+        const name = err?.name || 'Error'
+        const message = err?.message || String(err)
+        errBox.textContent = `${name}: ${message}`
+        errBox.style.display = 'block'
+      }
       console.error(err)
     })
   </script>

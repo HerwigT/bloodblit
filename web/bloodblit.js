@@ -101,20 +101,34 @@ export async function startBloodblit(wasmUrl, canvas, options = {}) {
   canvas.style.userSelect = 'none'
   canvas.style.webkitUserSelect = 'none'
 
-  const ctx = canvas.getContext('2d', { alpha: false })
+  if (typeof WebAssembly === 'undefined') {
+    throw new Error('WebAssembly is not supported or disabled in this browser')
+  }
+
+  const ctx = canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d')
   if (!ctx) throw new Error('Could not acquire 2D canvas context')
 
   const response = await fetch(wasmUrl)
-  const result = WebAssembly.instantiateStreaming
-    ? await WebAssembly.instantiateStreaming(response, {})
-    : await WebAssembly.instantiate(await response.arrayBuffer(), {})
+  if (!response.ok) {
+    throw new Error(`Failed to fetch ${wasmUrl}: HTTP ${response.status}`)
+  }
+  let result
+  if (WebAssembly.instantiateStreaming) {
+    try {
+      result = await WebAssembly.instantiateStreaming(response.clone(), {})
+    } catch (_streamErr) {
+      result = await WebAssembly.instantiate(await response.arrayBuffer(), {})
+    }
+  } else {
+    result = await WebAssembly.instantiate(await response.arrayBuffer(), {})
+  }
   const e = result.instance.exports
   if (typeof e.__wasm_call_ctors === 'function') {
     e.__wasm_call_ctors()
   }
 
   const handle = e.bb_create(width, height)
-  if (!handle || handle === 0n) {
+  if (!handle || handle === 0 || (typeof BigInt !== 'undefined' && handle === BigInt(0))) {
     throw new Error('bb_create failed')
   }
 
